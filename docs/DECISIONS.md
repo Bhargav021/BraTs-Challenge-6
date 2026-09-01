@@ -32,3 +32,121 @@ Consequences: one-time interactive OAuth login required for the `colab` CLI
 the account's Colab subscription/compute-unit balance (`colab pay`).
 Evidence: `scripts/colab_ssh_setup.md` superseded-notice; googlecolab/google-colab-cli
 and googlecolab/colab-mcp READMEs on GitHub.
+
+## D-003: Corrected the raw label→class mapping to the official BraTS-PEDs 2025 spec (2026-08-27)
+Status: accepted
+Context: `Bratsv14.py`/`Bratsv16.py` hardcoded `ET_LABEL=3, TC_LABELS=(1,3,4)`,
+`_CLASS_NAMES=['BG','NETC','ED','ET','CC']`, justified by an inline comment as "verified
+for THIS dataset" from an internal 40-case sample (relative region-size heuristic).
+CLAUDE.md states the opposite: `1=ET, 2=NET, 3=CC, 4=ED`. The two could not both be
+right, and getting this wrong would mean every "ET Dice" ever logged was scoring the
+wrong region.
+Options: (a) trust the script's internal heuristic; (b) trust CLAUDE.md; (c) check the
+raw NIfTI label values directly against the dataset's own documentation; (d) check the
+official BraTS-PEDs 2025 challenge task page.
+Decision: (d). Fetched the official BraTS-Lighthouse 2025 Synapse wiki (Task 6,
+"Multi-Consortium International Pediatric Brain Tumor Segmentation" →
+"Label Description", `synapse.org/Synapse:syn64153130/wiki/631455`, provided by the
+user) via browser automation (WebFetch could not render the page's JS-loaded content).
+It states explicitly and authoritatively:
+    Enhancing tumor (ET; label 1) · Nonenhancing tumor (NET; label 2) ·
+    Cystic component (CC; label 3) · Peritumoral edema (ED; label 4) ·
+    TC = 1+2+3 · WT = 1+2+3+4
+This matches CLAUDE.md exactly and contradicts the v14/v16 scripts. `Bratsv17.py` fixes
+`ET_LABEL=1, NET_LABEL=2, CC_LABEL=3, ED_LABEL=4, TC_LABELS=(1,2,3)` and every downstream
+consumer (sampler rare-class targeting, `calculate_metrics`, `combined_score`'s raw-key
+wiring, visualization labels, embedding-collapse audit buckets) — full list in the
+Bratsv17.py module docstring (V17-1 through V17-6).
+Consequences (the important part): every historical "ET Dice" figure from v14/v15/v16
+was actually scoring raw label 3, i.e. CC, not ET. TC was computed as ET+CC+ED
+(1+3+4) instead of ET+NET+CC (1+2+3) — it silently included edema and excluded NET the
+entire time. WT is order-invariant (any nonzero label) so WT numbers were NOT affected
+by this bug. The previously-reported "ET Dice = 0.00 on 3 held-out test scans" (an old
+checkpoint, `best_brats_stage1_fixed.pt`) should be read as "CC Dice = 0.00" — true ET's
+real performance under its correct name has never been directly reported before v17.
+The sampler also silently boosted ED (raw 4, ~1.93M voxels in a 50-scan sample — the
+single most common foreground label) as a "rare target" while never specifically
+targeting NET (raw 2, ~274K voxels, a genuine minority class) at all — fixed in v17 to
+target {ET, NET, CC} (raw 1,2,3) instead of the old {1,3,4}.
+Not yet independently re-verified: the official spec is authoritative for what the
+challenge INTENDS each label to mean, but was not cross-checked voxel-by-voxel against
+this project's actual preprocessed `.pt` label tensors (that verification step is queued
+in `docs/OPEN-QUESTIONS.md` — blocked locally by a Google Drive MCP 10MB download-size
+limit; doable natively on Colab where Drive is filesystem-mounted, no MCP involved).
+Evidence: BraTS-Lighthouse 2025 Synapse wiki (official, user-provided URL); CLAUDE.md
+(independently states the same mapping); `Bratsv16.py` lines 402-412 (the now-superseded
+internal heuristic, for contrast).
+
+## D-004: v17 is a bug-fix-only pass — no new mechanism bundled with the label fix (2026-08-27)
+Status: accepted
+Context: scrutiny of `Bratsv16.py` (via three parallel Explore-agent reviews) surfaced
+six concrete, independent-of-each-other bugs: the label mapping (D-003), a DataLoader
+`persistent_workers` gap that silently discards the LRU scan cache every epoch (same
+"stalls waiting for the next data slice" symptom as the older `3DdensTransModel.py`, via
+a different code path), a checkpoint "best" selection gate with no floor for ET/NET/CC
+(`MIN_C1_DICE_TO_SAVE` was explicitly left at 0.0 in v16 with the comment "don't gate on
+c1 floor yet" — an author-flagged, deliberately incomplete gate), plus two smaller
+knock-on/cosmetic issues. Separately, `ClassAwareHardNegativeMiner` is fully implemented
+and collects hard patches every validation pass, but `.sample()` is never called from
+the training sampler — a real, cheap, already-built lever for minority-class learning
+that's currently dead code.
+Options: (a) bundle the bug fixes and the hard-negative-mining wire-up into one v17 run;
+(b) bug fixes only in v17, defer the new mechanism to v18.
+Decision: (b), per the user's explicit choice and this project's own one-variable-at-a-
+time rule (`.claude/agents/model-architect.md`: "Do not change the model and the loss
+and the sampling in the same commit... or the ablation is worthless"). v17 isolates
+whether the plumbing bugs alone were suppressing minority-class Dice before any new idea
+is layered on top.
+Consequences: v17 vs v16 is a clean bug-fix comparison. If v17 alone recovers
+substantial ET/NET/CC signal, that's a strong, cheap result. If it doesn't, the next
+experiment (v18: wire up hard-negative-mining `.sample()`) starts from a trustworthy,
+correctly-labeled baseline instead of stacking a new idea on top of unverified bugs.
+Evidence: `Bratsv17.py` module docstring V17-1..V17-6; user's answer to the "v17 scope"
+AskUserQuestion in this session.
+
+## D-005: v18 reverts BATCH_SIZE/ACCUM_STEPS after v17 OOM'd on every batch of epoch 1 (2026-08-31)
+Status: accepted
+Context: v17 was launched on Colab (L4, `Untitled1.ipynb`, run dated 2026-08-31). Pulled
+the notebook from Drive (170KB, under the 10MB MCP cap) and read its stored cell output
+directly, since no local session/log existed and the Colab CLI reported no active
+sessions. The log shows **all 126/126 batches of epoch 1 raised
+`torch.cuda.OutOfMemoryError`** and were skipped by the existing per-batch try/except in
+`train_epoch` (`Bratsv17.py:1872-1875`) — zero gradient updates happened at any point in
+the run. The loop still "completed" epoch 1 (tqdm hit 100%, ~49 minutes wall-clock spent
+retrying an identically-failing allocation), then fell through to the epoch-1 HD95 sanity
+eval (`or epoch==1` in the eval-interval check), where the stored log cuts off — most
+likely a Colab session disconnect (consistent with free-tier/Pro session limits noted in
+D-002), possibly compounded by allocator/driver state left ragged by 126 consecutive
+OOM/`empty_cache()` cycles. `sliding_window_inference` itself is not a likely cause — it
+already processes one 1×5×128³ patch at a time and keeps accumulators on CPU, so it isn't
+memory-hungry by design.
+Root cause: `BATCH_SIZE=7` / `ACCUM_STEPS=7` in `Bratsv17.py`, both carrying trailing
+comments `#2` / `#3` — i.e. the code itself recorded a prior config that someone bumped
+3.5x/2.3x without re-validating on-GPU. `INIT_FILTERS` was also bumped 20→24 in the same
+lineage ("offset by removed aux modules"). At `PATCH_SIZE=128³`, `IN_CHANNELS=5`, a batch
+of 7 full-resolution volumes through this dual-head 3D UNet does not fit an L4's 24GB even
+under AMP autocast — confirmed empirically, not estimated.
+Options: (a) keep BATCH_SIZE=7 and add gradient/activation checkpointing
+(`torch.utils.checkpoint`) to make it fit; (b) revert to the values the code's own
+comments point to (2/3); (c) reduce PATCH_SIZE instead of batch size; (d) move to a
+larger-VRAM GPU tier (A100) and keep BATCH_SIZE=7.
+Decision: (b), and only (b), in v18. It's the cheapest, most directly evidenced fix (the
+code told us what the safe value was), keeps this an isolated one-variable change per the
+project's ablation discipline, and — most importantly — no dice-score comparison of any
+kind is possible until *some* version actually completes real training steps, so getting
+that working is strictly higher priority than any throughput optimization. (a)/(c)/(d) are
+documented as next levers in `docs/OPEN-QUESTIONS.md` rather than bundled in speculatively,
+since we don't yet know whether the batch/accum revert alone is sufficient.
+On the A100-vs-L4 question the user asked directly: recommend staying on L4 for this v18
+run (batch=2/accum=3 should fit comfortably now, and L4 costs meaningfully fewer Colab
+compute units/hour). Revisit A100 only if v18's real per-epoch wall-clock time (unknown
+until run) makes 120 epochs impractical within the session-length/compute-budget
+available — at that point A100's extra throughput is worth the higher unit cost, now that
+memory is no longer the blocking failure mode.
+Consequences: v17's `best_brats_v17.pt` (if it exists on Drive at all) holds
+untrained/random weights and must not be resumed from or compared against — v18 uses
+fresh, v18-versioned checkpoint/prob-map/viz paths and does not touch v17's or v16's
+artifacts. v16's real baseline score is still unestablished (unchanged from D-003/D-004).
+Evidence: `Untitled1.ipynb` (Drive, owner blimbasi@usc.edu, modified 2026-09-01, pulled via
+`mcp__claude_ai_Google_Drive__download_file_content`); cell 2 stream output, 126 `[OOM]`
+lines counted via grep; `Bratsv18.py` module docstring V18-1.

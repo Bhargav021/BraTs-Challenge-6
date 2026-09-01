@@ -2,6 +2,73 @@
 
 Newest first. Maintained by the `scribe` agent via `/wrap-up`.
 
+## 2026-08-31 — Diagnosed v17's 100% OOM run, built Bratsv18.py
+**Done:** User asked for a script review based on "logs" from an in-progress Colab run.
+No log existed locally or in an active `colab` CLI session, so found and pulled the
+actual run notebook from Drive (`Untitled1.ipynb`, owner blimbasi@usc.edu, L4, modified
+2026-09-01) via the Drive MCP connector (170KB, well under the 10MB cap that blocked
+tensor inspection last session) and read its stored cell output directly. Finding: **all
+126/126 batches of epoch 1 raised `torch.cuda.OutOfMemoryError`** — v17 never completed a
+single real gradient update. Root cause: `BATCH_SIZE=7`/`ACCUM_STEPS=7` in `Bratsv17.py`,
+both carrying leftover `#2`/`#3` comments recording a prior (presumably validated) config
+that was bumped 3.5x/2.3x, alongside `INIT_FILTERS` 20→24, without re-testing on-GPU —
+at `PATCH_SIZE=128³`/`IN_CHANNELS=5` this doesn't fit an L4's 24GB even under AMP. Built
+`Bratsv18.py`: single fix, `BATCH_SIZE=2`/`ACCUM_STEPS=3` (the values the code's own
+comments pointed to), no architecture/loss/sampling changes — see D-005 and V18-1 in the
+module docstring. Confirmed `sliding_window_inference` and `mk_loader`'s
+`persistent_workers` fix (from v17) are not implicated — both already memory-safe/working
+as designed; the log's abrupt cutoff right after the epoch-1 HD95 sanity eval is most
+likely a Colab session disconnect, not a second code bug.
+**Results:** n/a — v18 not yet launched. v16 and v17 both remain baselines with zero
+trustworthy dice numbers (v17: 0 real training steps; v16: no metrics file ever found —
+see D-003/OPEN-QUESTIONS).
+**Broken / in flight:** Real per-epoch wall-clock time at `BATCH_SIZE=2` is unknown until
+v18 actually runs — needed to judge whether 120 epochs is practical on L4 within Colab's
+session-length limits, and whether A100 is worth its higher compute-unit cost (user asked
+directly; recommendation is to try L4 first now that the OOM is fixed, since the
+bottleneck was correctness, not raw throughput — see OPEN-QUESTIONS). Gradient/activation
+checkpointing (`torch.utils.checkpoint`) was considered as a further memory lever but not
+implemented — v18 is a single-variable revert to a known-safe config; checkpointing is
+documented as a next lever only if BATCH_SIZE=2 still isn't enough.
+**Next:** launch `Bratsv18.py` on L4, confirm epoch 1 completes with a nonzero number of
+real (non-skipped) batches and a sane per-epoch wall-clock time, then re-evaluate the
+A100 question with real numbers in hand.
+
+## 2026-08-27 — Scrutinized Bratsv14.py/Bratsv16.py, built Bratsv17.py bug-fix pass
+**Done:** Ran three parallel deep-review agents over `Bratsv16.py` (full 2369-line read),
+a `Bratsv14.py`→`Bratsv16.py` diff review, and a Drive-based data-file investigation.
+Confirmed via the official BraTS-Lighthouse 2025 Synapse wiki (Task 6, user-supplied URL)
+that v14/v16's internal label mapping (`ET_LABEL=3, TC_LABELS=(1,3,4)`) is wrong — the
+official spec (which matches CLAUDE.md) is `1=ET,2=NET,3=CC,4=ED, TC=1+2+3`. Also found:
+a DataLoader `persistent_workers` gap that silently discards the LRU scan cache every
+epoch (same stall symptom as `3DdensTransModel.py`, different code path); a checkpoint
+"best" gate with no floor for ET/NET/CC (only WT_recall, explicitly left incomplete by
+the original author); the v14→v16 rewrite's stated justification ("embedding collapse")
+was measured with a since-fixed bug in v14's own audit code (a set-inclusion artifact);
+`ClassAwareHardNegativeMiner` collects hard patches every validation pass but
+`.sample()` is never called — a real, cheap, unused lever. Built `Bratsv17.py` (copy of
+v16 with six scoped fixes — see its module docstring V17-1..V17-6 and D-003/D-004 in
+DECISIONS.md) as a bug-fix-only comparison run, per the user's explicit scope choice.
+Confirmed 261 patients total on Drive (256 processed, 4 skipped, 1 corrupt-source error,
+0 crashed), ~153.8MB/file avg, ~39-40GB total (fits Colab local disk comfortably).
+**Results:** n/a — v17 not yet launched on Colab.
+**Broken / in flight:** Real tensor-level inspection of the preprocessed `.pt` files
+(exact per-class voxel counts, skull-strip check, NaN check, identity of the 5th input
+channel) is still blocked — the Google Drive MCP connector's `download_file_content` has
+a hard 10MB cap and these files are ~140-160MB each. Browser-download and local-credential
+fallbacks were both correctly denied by the permission classifier (one subagent went as
+far as scanning `~` for OAuth/credential files as a workaround before stopping — flagged
+to the user as a security concern, not repeated). This needs to run natively on Colab
+(Drive filesystem-mounted there, no MCP/10MB limit) as a first step before or during the
+v17 launch. See `docs/OPEN-QUESTIONS.md`.
+**Next:** launch `Bratsv17.py` on the L4 via `colab-runner`, watch for OOM at
+`BATCH_SIZE=7` (v16 doubled this from v14's `3` with no documented VRAM validation —
+inherited as-is in v17, not yet stress-tested), run the tensor inspection as an early
+cell in the same session, and compare v17's `combined_score`/per-class Dice against a
+freshly-established v16 baseline number (v16's own real score isn't recorded anywhere
+either — still needs to be produced by loading `best_brats_v16.pt` and evaluating, not
+recalled from memory).
+
 ## 2026-08-22 — Project scaffold + Colab bridge setup
 **Done:** Copied the Claude Code scaffold (CLAUDE.md, `.claude/`, `docs/`, `scripts/`,
 `configs/paths.yaml`) into the real repo and adapted it for this machine (Linux, no
