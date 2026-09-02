@@ -2,6 +2,40 @@
 
 Newest first. Maintained by the `scribe` agent via `/wrap-up`.
 
+## 2026-09-02 — Redesigned Colab launch mechanics around the colab CLI's real behavior
+**Done:** The prior v18 launch attempt stalled indefinitely on a Drive-mount OAuth
+consent step and was killed with nothing having run. Root-caused it against the `colab`
+CLI's own bundled docs (`colab skill`) and real command surface (`colab -h` and every
+subcommand's `-h`): the CLI's own oauth2 auth (confirmed live via `colab whoami`,
+`blimbasi@usc.edu`, `colaboratory` scope present) is entirely separate from the
+*VM-side* `drive.mount()` handshake the training scripts need for their hardcoded
+`/content/drive/MyDrive/...` paths — that handshake is wired through the interactive
+kernel channel and cannot be scripted, confirmed by the exact `drive_auth_needed` event
+and URL sitting in `~/.config/colab-cli/history/brats-v18.jsonl` from the stalled
+attempt. Rewrote `.claude/agents/colab-runner.md`,
+`.claude/skills/launch-run/SKILL.md`, and `.claude/skills/check-run/SKILL.md` around a
+background-execution pattern: mount Drive once via a human-clicked link (surfaced by the
+agent, never clicked by it), then hand training off to a detached
+`subprocess.Popen(...)` on the VM writing to a VM-local log file, polled from the
+outside via short `colab exec` snippets that tail that file — never a blocking `colab
+exec` call spanning the whole training run. Also formalized GPU selection (default
+`L4`; validate `--gpu` before calling `colab new`, since a typo silently falls back to
+the most expensive tier, `A100`) and replaced the launch skill's
+`configs/<run_id>.yaml`/`experiments/<run_id>/hypothesis.md` gate — which never matched
+this repo's actual flat-script convention — with a git-clean + script-resolution gate.
+See D-006.
+**Results:** n/a — tooling/process change only, no training run happened in this
+session.
+**Broken / in flight:** the one remaining manual step (Drive-mount click, once per
+Colab session) is still real; removing it entirely would mean moving `BratsvNN.py`'s
+checkpoint/log paths off Drive to local VM paths pulled back via `colab download` —
+flagged as a deferred option in `docs/OPEN-QUESTIONS.md`, not done, since it touches the
+training script's I/O and v18's core OOM fix still hasn't been validated by an actual
+run.
+**Next:** actually launch `Bratsv18.py` using the new pattern — provision L4, complete
+the one Drive-mount click, confirm the background process starts and epoch 1 completes
+with a nonzero number of real (non-OOM-skipped) batches.
+
 ## 2026-08-31 — Diagnosed v17's 100% OOM run, built Bratsv18.py
 **Done:** User asked for a script review based on "logs" from an in-progress Colab run.
 No log existed locally or in an active `colab` CLI session, so found and pulled the

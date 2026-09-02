@@ -150,3 +150,42 @@ artifacts. v16's real baseline score is still unestablished (unchanged from D-00
 Evidence: `Untitled1.ipynb` (Drive, owner blimbasi@usc.edu, modified 2026-09-01, pulled via
 `mcp__claude_ai_Google_Drive__download_file_content`); cell 2 stream output, 126 `[OOM]`
 lines counted via grep; `Bratsv18.py` module docstring V18-1.
+
+## D-006: Colab launches go through the `colab` CLI's background-execution pattern, not a blocking `colab exec` (2026-09-02)
+Status: accepted
+Context: the previous v18 launch attempt stalled indefinitely on a Drive-mount OAuth
+consent step and was eventually killed with nothing having run. Investigating why,
+against the CLI's own bundled docs (`colab skill`, matching the upstream
+googlecolab/google-colab-cli project) surfaced two facts the prior `colab-runner.md`
+didn't account for: (1) the CLI's own oauth2 auth (`blimbasi@usc.edu`, confirmed live via
+`colab whoami`) is entirely separate from the *VM-side* `drive.mount()` OAuth handshake
+that `BratsvNN.py` needs for its hardcoded `/content/drive/MyDrive/...` checkpoint/prob-
+map/viz paths — the latter is wired through the interactive kernel's frontend channel and
+cannot be scripted or pre-authorized; (2) `colab exec` is designed to be fire-and-forget
+(each call authenticates, does one thing, and exits) — blocking a single `exec` call on an
+entire multi-hour training run fights that design and is fragile against local network
+blips, sleep, or a websocket timeout.
+Options: (a) keep trying to script past the Drive-mount prompt; (b) block a long-running
+`colab exec --timeout <huge>` call on the whole run; (c) mount Drive once via a
+human-in-the-loop click (surfaced, not clicked, by the agent), then hand the actual
+training off to a detached background subprocess on the VM (`subprocess.Popen(...)`
+writing to a VM-local log file), polling that log file via short, fast `colab exec`
+snippets from the outside.
+Decision: (c). Rewrote `.claude/agents/colab-runner.md`,
+`.claude/skills/launch-run/SKILL.md`, and `.claude/skills/check-run/SKILL.md` around this
+pattern. Also formalized GPU selection (default `L4`; validate the `--gpu` string before
+calling `colab new`, since an unrecognized value silently falls back to the most expensive
+tier, `A100`) and replaced the launch skill's `configs/<run_id>.yaml`/
+`experiments/<run_id>/hypothesis.md` gate (never matched this repo's actual flat-script
+convention) with a git-clean + script-resolution gate that fits how the project actually
+runs today.
+Consequences: every future launch has exactly one unavoidable human step (the Drive-mount
+click, once per Colab session) instead of zero — but everything before and after that step
+is now scriptable and pollable in the background, which is what actually failed last time.
+The open question this doesn't resolve: whether it's worth changing `BratsvNN.py`'s
+checkpoint/log paths from Drive to local VM paths (pulled back via `colab download`
+instead) to remove that one remaining human step entirely — flagged in
+`docs/OPEN-QUESTIONS.md` rather than decided here, since it touches the training script.
+Evidence: `colab skill` / `colab whoami` output (this session); `~/.config/colab-cli/
+history/brats-v18.jsonl` (the actual `drive_auth_needed` event and URL from the stalled
+attempt); `colab -h`/`colab new -h`/`colab exec -h`/etc. (real flag surface, this session).

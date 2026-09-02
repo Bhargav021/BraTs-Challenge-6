@@ -43,6 +43,19 @@ _Questions Claude cannot answer alone. Each has options and a recommendation._
   an architecture change (same weights, same forward math, same outputs). Only worth
   adding if v18's real GPU-memory headroom turns out to be tighter than the batch=2/accum=3
   revert alone can comfortably support.
+- **Should `BratsvNN.py`'s checkpoint/prob-map/viz paths move off Drive
+  (`/content/drive/MyDrive/...`) to local VM paths pulled back via `colab download`?**
+  D-006 redesigned the launch mechanics around the `colab` CLI's background-execution
+  pattern, but one step still needs a human: `drive.mount()`'s OAuth handshake is wired
+  through the interactive kernel channel and can't be scripted, so every Colab session
+  needs one manual click before training can start (this is what stalled the prior v18
+  launch attempt). If the script instead wrote everything to `/content/...` and the
+  `colab-runner` agent pulled artifacts back with `colab download` (VM local disk ↔ this
+  machine, no Drive/OAuth involved at all), a launch could be fully headless. Recommendation:
+  worth doing once v18 has actually produced a real result and this launch mechanism has
+  been used at least once — don't touch the training script's I/O paths to chase full
+  automation before v18's core fix (the OOM revert) is even validated. Cost if deferred:
+  one extra manual click per Colab session, not a blocker.
 
 ## Reading for me
 _Papers and concepts, each with why it matters here and how long it takes._
