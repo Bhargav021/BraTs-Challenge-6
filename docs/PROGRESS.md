@@ -2,6 +2,28 @@
 
 Newest first. Maintained by the `scribe` agent via `/wrap-up`.
 
+## 2026-09-02 (later) — Attempted the v18 launch under the new pattern; blocked on drivemount, work paused
+**Done:** Ran `/launch-run` against `Bratsv18.py` with the redesigned background-execution
+pattern from D-006. Provisioning worked cleanly: `colab new -s v18 --gpu L4` attached a
+real L4 (confirmed via `colab status`), the script uploaded, `requirements.txt` installed.
+The Drive-mount step failed twice — once before the user's confirmation, once after —
+both times with the same `ValueError: mount failed` roughly 120s after printing a consent
+URL. Root-caused as a structural blocker, not a timing issue: `colab drivemount`'s local
+gate needs a real TTY to pause for a human's Enter-press, which a background agent doesn't
+have, so the credential-propagation handshake never completes and the kernel-side mount
+times out on its own ~120s internal clock. See D-007 for full evidence and the three
+un-decided options for a next attempt (human runs drivemount directly via `!`, route
+through `colab-mcp`, or move script I/O off Drive entirely).
+**Results:** n/a — still no training run has completed for any version. v18 never got
+past the Drive-mount step.
+**Broken / in flight:** per explicit instruction, stopped everything rather than guessing a
+third fix: killed the stray leftover `colab exec` process from the failed attempts, ran
+`colab stop -s v18` (confirmed via `colab sessions`: no active sessions), and stopped the
+`colab-runner` subagent. Nothing is running. D-007 needs a decision from the user
+before the next attempt — this is explicitly parked, not actively being worked.
+**Next:** pick one of D-007's three options (manual `!colab drivemount`, `colab-mcp`
+live-notebook route, or move `BratsvNN.py` off Drive paths), then retry the v18 launch.
+
 ## 2026-09-02 — Redesigned Colab launch mechanics around the colab CLI's real behavior
 **Done:** The prior v18 launch attempt stalled indefinitely on a Drive-mount OAuth
 consent step and was killed with nothing having run. Root-caused it against the `colab`

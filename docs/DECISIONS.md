@@ -189,3 +189,43 @@ instead) to remove that one remaining human step entirely — flagged in
 Evidence: `colab skill` / `colab whoami` output (this session); `~/.config/colab-cli/
 history/brats-v18.jsonl` (the actual `drive_auth_needed` event and URL from the stalled
 attempt); `colab -h`/`colab new -h`/`colab exec -h`/etc. (real flag surface, this session).
+
+## D-007: `colab drivemount` cannot be completed by an agent — confirmed a hard blocker, launch attempt abandoned for now (2026-09-02)
+Status: accepted (as a known limitation; not yet resolved)
+Context: acting on D-006's redesigned launch pattern, actually attempted to launch v18
+(`colab new -s v18 --gpu L4` succeeded, real L4 confirmed via `colab status`; script
+uploaded; requirements installed). The Drive-mount step then failed twice in a row:
+attempt 1 printed a consent URL, the user confirmed clicking it, a retry printed a
+*second, different* consent URL (each `colab drivemount` call mints a fresh single-use
+`dfs_ephemeral` nonce — an earlier click doesn't carry forward to a later invocation) and
+also failed with `ValueError: mount failed` after ~120s. `colab log -s v18` timestamps
+show `drive_auth_needed` → the failure exactly ~120s apart on both attempts — matching
+`google.colab.drive.mount()`'s own internal timeout, not a race against how fast a human
+could click. Diagnosis: the CLI's local gate for this flow is a blocking `tty.readline()`
+meant to pause until a human presses Enter after clicking the link; a background agent
+(no controlling TTY) has that read return immediately instead of genuinely waiting, so the
+"credentials ready" signal Google's backend needs is never sent, and the kernel-side mount
+just times out. This is structural to running `colab drivemount` from an agent's sandboxed
+process, not something a longer timeout or another retry fixes.
+Options: (a) keep retrying blindly — rejected, already falsified twice; (b) user runs
+`colab drivemount -s <run_id>` themselves via a `!`-prefixed command (real TTY in their own
+terminal, so the Enter-press is genuine); (c) route Drive access through `colab-mcp`
+instead (a notebook already open in the user's browser gets a real interactive popup,
+no CLI/TTY gap); (d) stop depending on Drive mount at all — move checkpoint/data paths to
+local VM paths (`/content/...`) with `colab download`/`colab upload` bridging artifacts,
+fully headless but touches every `BratsvNN.py` script's I/O and means re-copying ~40GB of
+preprocessed data per fresh VM instead of reading an already-mounted Drive.
+Decision: none yet — logged as a known, reproduced-twice blocker rather than guessed
+around a third time. Per the user's explicit instruction, killed the stray `colab exec`
+process left over from the failed attempts and stopped the `v18` Colab session (idle VMs
+burn compute units) rather than leaving anything running while this is unresolved. (b)/(c)/(d)
+are recorded as live options in `docs/OPEN-QUESTIONS.md` — needs a decision before the next
+launch attempt, not a repeat of the same automated attempt.
+Consequences: no training run has happened yet under any version (v16 has no recorded
+score, v17 never trained, v18 never got past Drive mount). The `colab-runner` agent and
+`launch-run`/`check-run` skills from D-006 are otherwise validated as far as they got
+(provisioning, upload, install, GPU confirmation all worked cleanly) — only the Drive-mount
+step needs a different approach next time.
+Evidence: `.claude/agent-memory/colab-runner/colab_drivemount_oauth.md` (full diagnosis,
+both attempts); `colab log -s v18` (timestamps); `colab sessions`/`ps aux` (confirmed clean
+teardown — no stray processes, no active session — after this session's cleanup).
