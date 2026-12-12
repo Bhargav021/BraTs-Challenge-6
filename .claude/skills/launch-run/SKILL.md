@@ -1,7 +1,7 @@
 ---
 name: launch-run
-description: Produce the exact copy-paste Colab payload to start a training run on GPU, after verifying the repo state is clean and pushed. Use whenever I say start training, run it on Colab, kick off the run, or similar.
-argument-hint: <run_id>
+description: Launch a training script on a fresh Colab GPU session via the colab CLI, as a detached background process, then hand off to polling. Use whenever I say start training, run it on Colab, kick off the run, or similar.
+argument-hint: <script.py> [run_id] [gpu]
 ---
 
 # Launch a run on Colab
@@ -9,18 +9,33 @@ argument-hint: <run_id>
 Delegate to the `colab-runner` subagent. It must:
 
 1. Run `git status --porcelain` and `git log -1 --oneline`. If the tree is dirty,
-   **stop** and list the uncommitted files.
-2. Confirm `configs/<run_id>.yaml` and `experiments/<run_id>/hypothesis.md` exist.
-   If not, tell me to run `/new-experiment` first.
-3. Launch via the `colab` CLI: `colab new -s <run_id> --gpu <gpu>`, `colab install -s
-   <run_id> -r requirements.txt`, then `colab exec -s <run_id> -f <training entrypoint>`
-   (or `colab run --gpu <gpu> -- python -m src.train ...` for a short job that should
-   tear itself down). No copy-pasting a cell into a browser tab.
-   - Only fall back to printing a `scripts/colab_bootstrap.py` cell for manual paste if
-     the `colab` CLI isn't authenticated/available — say so explicitly if you do this.
-4. Write `experiments/<run_id>/launch.json` with run ID, commit, config path, GPU,
-   timestamp, and whether it went through the CLI or the manual-paste fallback.
-5. Tell me the two things to check before walking away: the GPU name from `colab status`,
-   and that epoch 1 completed.
+   **stop** and list the uncommitted files — ask whether to commit first, don't decide
+   unilaterally.
+2. Resolve `<script.py>` (default: the newest `BratsvNN.py` at repo root if not given —
+   confirm with me which one before launching). This repo is still flat scripts, not the
+   `src/` layout in CLAUDE.md, so there's no `configs/<run_id>.yaml`/
+   `experiments/<run_id>/hypothesis.md` gate to check yet — don't block on files that
+   don't exist in this repo's current convention.
+3. Resolve `<run_id>` (default: the script's own version tag, e.g. `Bratsv18.py` →
+   `v18`) and `<gpu>` (default: `L4` — see the GPU-selection guidance in
+   `.claude/agents/colab-runner.md`; validate against `T4|L4|G4|A100|H100` before use,
+   since an unrecognized value silently provisions the most expensive tier).
+4. Launch via the `colab` CLI's background-execution pattern (full detail in
+   `.claude/agents/colab-runner.md`):
+   - `colab new -s <run_id> --gpu <gpu>`, confirm the GPU attached via `colab status`.
+   - `colab upload -s <run_id> <script.py> /content/<script.py>`.
+   - `colab install -s <run_id> -r requirements.txt` if needed.
+   - Mount Drive via a short `colab exec` snippet. **This needs one human click per
+     session** — if a `drive_auth_needed` URL comes back, relay it to me verbatim and
+     wait; do not attempt to click it or work around it.
+   - Once mounted, launch the script as a detached background subprocess on the VM
+     (`subprocess.Popen(...)` writing to `/content/train_<run_id>.log`) via a single
+     `colab exec` call that returns immediately — do not block a `colab exec` call on
+     the full training run.
+5. Write `experiments/<run_id>/launch.json` with run ID, commit, script path, GPU, the
+   VM-side log path, timestamp, and whether the Drive-mount click was needed/completed.
+6. Tell me: the GPU name from `colab status`, confirmation the background process
+   actually started (first log line or PID), and that epoch 1 has NOT been confirmed yet
+   — that's `/check-run`'s job, not this one.
 
-Then stop. Do not poll. Use `/check-run` for that.
+Then stop. Do not poll in a loop here. Use `/check-run` for that.
