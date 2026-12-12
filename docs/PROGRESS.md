@@ -2,6 +2,34 @@
 
 Newest first. Maintained by the `scribe` agent via `/wrap-up`.
 
+## 2026-10-05 — Reconciled official TCIA dataset facts against the real preprocessing output
+**Done:** User updated `docs/literature/collection-brats-peds-facts.md` with the official
+TCIA BraTS-PEDs page (457 patients, updated 2025/12/19) and provided two real preprocessed
+samples (`BraTS-PED-00008-000.pt`, `BraTS-PED-00009-000.pt`) downloaded directly to local
+disk. Loaded both with `torch.load` and inspected directly (first real tensor-level
+inspection of this project's preprocessed data — previously blocked by the Drive MCP's
+10MB cap). Closed two long-standing `OPEN-QUESTIONS.md` items: the 5th input channel is
+confirmed to be a gradient-magnitude feature of the enhanced t1c channel (not a modality),
+and label values are confined to `{0..4}`, consistent with D-003's relabeling fix. Also
+confirmed the pipeline's `t1c,t1n,t2f,t2w` channel order matches `Bratsv18.py`'s own viz
+code — no channel-order bug. Recorded the real finding as D-008: `PreprocessingScans.py`
+does substantially more than the official release's documented "intensity normalization
+and co-registration" — N4 + anisotropic diffusion, Nyul standardization, and per-slice
+CLAHE (which quantizes everything to 8-bit 0-255) on top. This is a deliberate choice, not
+a bug, and doesn't violate the no-skull-strip rule (the bounding-box crop only tightens
+the field of view), but it means this project's data isn't a faithful reproduction of the
+raw release — worth stating explicitly.
+**Results:** n/a — documentation/reconciliation only, no training run touched.
+**Broken / in flight:** surfaced two new gaps, not yet resolved: (1) no exclusion list for
+TCIA's 4 documented known-bad cases (`00024`/`00098` skull-stripped training scans,
+`00281`/`00287` orientation/tilt validation scans) and no `configs/splits.json` exists yet
+to encode one; (2) local preprocessing ran against `BraTS-PEDs2024_Training`
+(`PreprocessingScans.py:26`), not confirmed identical to the newer 457-patient
+2025/12/19 release. Neither blocks the still-parked D-007 Drive-mount issue.
+**Next:** before the next training launch, check whether `00024`/`00098` are present in
+the locally preprocessed set (grep the Drive-mirrored `InputScans_Final` processed-patients
+log) and exclude them if so, once `configs/splits.json` is generated.
+
 ## 2026-09-02 (later) — Attempted the v18 launch under the new pattern; blocked on drivemount, work paused
 **Done:** Ran `/launch-run` against `Bratsv18.py` with the redesigned background-execution
 pattern from D-006. Provisioning worked cleanly: `colab new -s v18 --gpu L4` attached a

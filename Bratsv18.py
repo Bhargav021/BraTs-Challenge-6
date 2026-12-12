@@ -1,4 +1,3 @@
-%%writefile brats_v18.py
 """
 BraTS-PED 2025  —  v18  (MEMORY/THROUGHPUT FIX PASS — same architecture as v17)
 
@@ -245,8 +244,9 @@ v13 FIXES (on top of all v12 fixes):
 """
 
 # ─── stdlib / third-party ────────────────────────────────────────────────────
-import argparse, gc, json as _json, math, os, glob, random, warnings
+import argparse, gc, json as _json, math, os, glob, random, shlex, sys, time, warnings
 import shutil as _shutil, tempfile as _tempfile
+from datetime import datetime, timezone
 from collections import OrderedDict, defaultdict
 
 import numpy as np
@@ -304,23 +304,95 @@ VIZ_SAVE_DIR      = "/content/drive/MyDrive/viz_v18"
 LOCAL_CKPT_PATH   = "/content/resume_checkpoint_v18.pt"
 DRIVE_CKPT_PATH   = "/content/drive/MyDrive/resume_checkpoint_v18.pt"
 MODEL_SAVE_PATH   = "/content/drive/MyDrive/best_brats_v18.pt"
-RESUME_FROM_CHECKPOINT = True
+SPLITS_PATH       = "/content/drive/MyDrive/splits_v18.json"
+METRICS_PATH      = "/content/drive/MyDrive/metrics_v18.jsonl"
+PID_PATH          = "/content/drive/MyDrive/brats_v18.pid"
+STATUS_PATH       = "/content/drive/MyDrive/status_v18.json"
+STAGE_DIR         = "/content/InputScans_Final"
+RESUME_FROM_CHECKPOINT = False
+RESUME_CHECKPOINT_PATH = LOCAL_CKPT_PATH
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-def _find_resume_checkpoint():
-    for p in [LOCAL_CKPT_PATH, DRIVE_CKPT_PATH]:
-        if os.path.exists(p) and os.path.getsize(p) > 1024:
-            if p == DRIVE_CKPT_PATH:
+DEFAULT_EXCLUDE_IDS = ["BraTS-PED-00024-000.pt", "BraTS-PED-00098-000.pt"]
+HD95_SKIP_EP1            = False
+CALIBRATE_L4             = False
+SLOW_EPOCH_THRESHOLD_MIN = 0.0
+EXIT_ON_SLOW_EPOCH       = False
+EMBED_RUN_NOW            = False
+MAX_CONSECUTIVE_OOMS     = 5
+LOG_BATCH_INTERVAL       = 20
+DEBUG_MODE               = False
+SKIP_ALIGNMENT_CHECK     = False
+
+
+def configure_runtime(device):
+    """Apply safe CUDA throughput settings without altering architecture or state_dict."""
+    if device is not None and getattr(device, "type", "") == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+
+
+def _make_grad_scaler(device):
+    use_cuda = (device is not None and getattr(device, "type", "") == "cuda")
+    try:
+        return GradScaler("cuda", enabled=use_cuda)
+    except TypeError:
+        return GradScaler(enabled=use_cuda)
+
+
+def _utc_now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _atomic_write_text(path, content):
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = _tempfile.mkstemp(dir=d, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _atomic_write_json(path, obj):
+    _atomic_write_text(path, _json.dumps(obj, indent=2) + "\n")
+
+
+def _atomic_copy_file(src, dst):
+    if os.path.realpath(src) == os.path.realpath(dst):
+        return
+    d = os.path.dirname(dst) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = _tempfile.mkstemp(dir=d, suffix=".tmp")
+    os.close(fd)
+    try:
+        _shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _find_resume_checkpoint(local_ckpt_path=None, drive_ckpt_path=None):
+    l_path = local_ckpt_path or LOCAL_CKPT_PATH
+    d_path = drive_ckpt_path or DRIVE_CKPT_PATH
+    for p in [l_path, d_path]:
+        if p and os.path.exists(p) and os.path.getsize(p) > 1024:
+            if os.path.realpath(p) != os.path.realpath(l_path):
                 print("  [AUTO-RESUME] Drive → local copy…")
-                _shutil.copy2(p, LOCAL_CKPT_PATH)
+                _atomic_copy_file(p, l_path)
             else:
                 print(f"  [AUTO-RESUME] Local {os.path.getsize(p)/1e6:.1f} MB")
-            return LOCAL_CKPT_PATH
+            return l_path
     return None
-
-_resume_path = _find_resume_checkpoint()
-RESUME_FROM_CHECKPOINT = _resume_path is not None
-RESUME_CHECKPOINT_PATH = _resume_path or LOCAL_CKPT_PATH
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  MINI / FULL MODE
@@ -524,7 +596,12 @@ def nnunet_normalization(image):
         ch = image[c]; mask = ch > 0
         if mask.sum() > 10:
             vals = ch[mask]
-            p005 = torch.quantile(vals, 0.005); p995 = torch.quantile(vals, 0.995)
+            if vals.numel() > 16_000_000:
+                q005, q995 = np.quantile(vals.detach().cpu().numpy(), [0.005, 0.995])
+                p005 = torch.tensor(q005, device=vals.device, dtype=vals.dtype)
+                p995 = torch.tensor(q995, device=vals.device, dtype=vals.dtype)
+            else:
+                p005 = torch.quantile(vals, 0.005); p995 = torch.quantile(vals, 0.995)
             ch   = torch.clamp(ch, p005, p995)
             vals = ch[mask]; mean, std = vals.mean(), vals.std()
             if std > 1e-8: ch[mask] = (ch[mask] - mean) / std
@@ -658,22 +735,30 @@ hard_negative_miner = ClassAwareHardNegativeMiner()
 # ══════════════════════════════════════════════════════════════════════════════
 #  RAM-EFFICIENT DATASET
 # ══════════════════════════════════════════════════════════════════════════════
-def _safe_cache_limit(req_gb):
+def _safe_cache_limit(req_gb, num_workers=1):
+    lim = req_gb
     if _HAS_PSUTIL:
         free = psutil.virtual_memory().available / 1024**3
         lim  = min(req_gb, 0.70*free)
         if lim < req_gb:
             print(f"  [CacheRAM] capped {req_gb:.1f}→{lim:.1f} GB (70% of {free:.1f} GB free)")
-        return lim
-    return req_gb
+    if num_workers > 1:
+        lim = lim / max(1, int(num_workers))
+        print(f"  [CacheRAM] per-worker limit={lim:.1f} GB (num_workers={num_workers})")
+    return lim
 
 class ImprovedBraTSDataset(Dataset):
-    def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0):
+    def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0, num_workers=1):
         self.files=files; self.psize=patch_size; self.pps=patches_per_scan
         self.is_train=is_training
-        self.max_bytes=int(_safe_cache_limit(max_cache_gb)*1024**3)
+        self.max_bytes=int(_safe_cache_limit(max_cache_gb, num_workers=num_workers)*1024**3)
         self.epoch=0; self.strat={}; self.aug=IntensityAugmentation(0.3)
         self.cache=OrderedDict(); self.cache_bytes=0
+        self._stats=torch.zeros(5, dtype=torch.int64)
+        try:
+            self._stats.share_memory_()
+        except Exception:
+            pass
         self._c4h=[]; self._c1h=[]
         print(f"Dataset: {len(files)} scans, {len(self)} patches"); self._ps()
     def _ps(self):
@@ -685,20 +770,34 @@ class ImprovedBraTSDataset(Dataset):
         self.epoch=epoch; self._c4h=[]; self._c1h=[]
     def get_histograms(self):
         c4h,c1h=list(self._c4h),list(self._c1h); self._c4h=[]; self._c1h=[]; return c4h,c1h
+    def get_cache_stats(self):
+        return {
+            'hits': int(self._stats[0].item()),
+            'misses': int(self._stats[1].item()),
+            'evictions': int(self._stats[2].item()),
+            'cache_bytes': int(self._stats[3].item()),
+            'cache_entries': int(self._stats[4].item()),
+        }
     def __len__(self): return len(self.files)*self.pps
     def _nb(self, a, b): return a.nbytes+b.nbytes
     def _load(self, path):
         if path in self.cache:
-            self.cache.move_to_end(path); img16,lbl=self.cache[path]; return img16.float(),lbl
+            self._stats[0] += 1
+            self.cache.move_to_end(path); img16,lbl8=self.cache[path]; return img16.float(),lbl8.long()
         try:
             raw=torch.load(path,map_location='cpu',weights_only=False)
-            img=raw['image'].float(); lbl=raw['label'].long(); del raw; gc.collect()
-            img,lbl=self._pad(img,lbl); img=nnunet_normalization(img); img16=img.half()
-            nb=self._nb(img16.numpy(),lbl.numpy())
+            img=raw['image'].float(); lbl=raw['label'].long(); del raw
+            img,lbl=self._pad(img,lbl); img=nnunet_normalization(img); img16=img.half(); lbl8=lbl.to(torch.uint8)
+            nb=self._nb(img16.numpy(),lbl8.numpy())
             while self.cache_bytes+nb>self.max_bytes and self.cache:
                 _,(ev,el)=self.cache.popitem(last=False)
-                self.cache_bytes-=self._nb(ev.numpy(),el.numpy()); del ev,el; gc.collect()
-            self.cache[path]=(img16,lbl); self.cache_bytes+=nb; return img,lbl
+                self.cache_bytes-=self._nb(ev.numpy(),el.numpy()); del ev,el
+                self._stats[2] += 1
+            self.cache[path]=(img16,lbl8); self.cache_bytes+=nb
+            self._stats[1] += 1
+            self._stats[3] = self.cache_bytes
+            self._stats[4] = len(self.cache)
+            return img,lbl
         except Exception as e: print(f"[load err] {path}: {e}"); return None
     def _pad(self, img, lbl):
         pad=[]
@@ -1377,7 +1476,7 @@ def sliding_window_inference(model, volume, patch_size=PATCH_SIZE, overlap=HD95_
         for h0 in gs(H2,ph,st[1]):
             for w0 in gs(W2,pw,st[2]):
                 pat=volume[:,d0:d0+pd,h0:h0+ph,w0:w0+pw].unsqueeze(0).to(device)
-                with autocast(device_type=device.type):
+                with autocast(device_type=device.type, enabled=(device.type == 'cuda')):
                     # logits_to_probs handles the dual-head tuple → (B, NUM_CLASSES, ...)
                     probs=logits_to_probs(model(pat))[0].cpu()
                 accum[:,d0:d0+pd,h0:h0+ph,w0:w0+pw]+=probs*gauss
@@ -1729,20 +1828,11 @@ def save_rich_visualization(model, val_files, epoch, device, n_cases=3, history=
             print(f"  [VIZ] Curve failed: {e}")
 
 @torch.no_grad()
-def save_embedding_analysis(model, val_loader, epoch, device):
-    if EMBED_ANALYSIS_EVERY<=0 or not _HAS_MPL: return
-    try:
-        from sklearn.decomposition import PCA
-        from sklearn.manifold import TSNE
-    except Exception as e:
-        print(f"  [EMBED] skip (sklearn): {e}"); return
+def save_embedding_analysis(model, val_loader, epoch, device, max_voxels=None):
+    if max_voxels is None:
+        max_voxels = EMBED_MAX_VOXELS
     model.eval()
     # v17: track {BG=0, ET_LABEL, CC_LABEL} — three genuinely distinct raw classes.
-    # v16 used (0, 1, ET_LABEL) where ET_LABEL was 3, so this was already 3 distinct
-    # buckets; but now that ET_LABEL correctly equals 1, reusing literal `1` here would
-    # silently collapse two of the three buckets into one (a real new bug this fix
-    # avoids) — CC_LABEL is used instead of the old literal `1` to keep three distinct
-    # foreground/background buckets for the collapse audit.
     EMBED_LABELS = (0, ET_LABEL, CC_LABEL)
     buckets = {lab: [] for lab in EMBED_LABELS}
     n_seen=0
@@ -1759,20 +1849,16 @@ def save_embedding_analysis(model, val_loader, epoch, device):
             t=targets[b]; fl=d1[b].reshape(cd,-1).T
             flat=t.reshape(-1)
             for lab in EMBED_LABELS:
-                # v16 BUGFIX: previously lab=0 used (flat>0) which meant the
-                # "BG bucket" actually contained ALL FG voxels — naturally that
-                # correlated with c1 and ET (they're subsets!) giving cos ≈ 1.0.
-                # Now lab=0 correctly samples BACKGROUND voxels.
                 m = (flat == lab)
                 ix=m.nonzero(as_tuple=False).squeeze(1)
                 if ix.numel()==0: continue
-                take=min(ix.numel(),EMBED_MAX_VOXELS//6)
+                take=min(ix.numel(), max(1, max_voxels//6))
                 rp=torch.randperm(ix.numel(),device=device)[:take]
                 sel=ix[rp]
                 buckets[lab].append(fl[sel].cpu().numpy())
         n_seen+=1
         def _npx(bk): return sum(a.shape[0] for a in bk) if bk else 0
-        if sum(_npx(buckets[k]) for k in EMBED_LABELS) >= EMBED_MAX_VOXELS:
+        if sum(_npx(buckets[k]) for k in EMBED_LABELS) >= max_voxels:
             break
     names = {EMBED_LABELS[0]:'BG', EMBED_LABELS[1]:f'ET(={ET_LABEL})', EMBED_LABELS[2]:f'CC(={CC_LABEL})'}
     arrs={}
@@ -1781,13 +1867,15 @@ def save_embedding_analysis(model, val_loader, epoch, device):
         else: arrs[k]=np.concatenate(v,0)
     have=[k for k in EMBED_LABELS if arrs[k] is not None and len(arrs[k])>2]
     if len(have)<2:
-        print(f"  [EMBED] ep{epoch}: insufficient voxels for analysis"); return
+        print(f"  [EMBED] ep{epoch}: insufficient voxels for analysis")
+        return {'epoch': epoch, 'n_voxels': 0, 'classes': [names[k] for k in have],
+                'cosine_matrix': {}, 'plot_path': None}
     X_list=[]; y_list=[]
     for k in have:
         X_list.append(arrs[k]); y_list.append(np.full(len(arrs[k]),k,dtype=np.int32))
     X=np.concatenate(X_list,0); y=np.concatenate(y_list,0)
-    if len(X)>EMBED_MAX_VOXELS:
-        ri=np.random.RandomState(42).choice(len(X),EMBED_MAX_VOXELS,replace=False)
+    if len(X)>max_voxels:
+        ri=np.random.RandomState(42).choice(len(X),max_voxels,replace=False)
         X,y=X[ri],y[ri]
     means={}
     for k in have:
@@ -1795,32 +1883,48 @@ def save_embedding_analysis(model, val_loader, epoch, device):
         means[names[k]]=means[names[k]]/(np.linalg.norm(means[names[k]])+1e-8)
     print(f"\n  [EMBED] ep{epoch}  cosine(mean embeddings, decoder d1):")
     keys=list(means.keys())
-    for i,a in enumerate(keys):
+    cosine_matrix = {}
+    for a in keys:
         row=[]
+        cosine_matrix[a] = {}
         for b in keys:
             va,vb=means[a],means[b]
-            row.append(float(np.dot(va,vb)/(np.linalg.norm(va)*np.linalg.norm(vb)+1e-8)))
+            val = float(np.dot(va,vb)/(np.linalg.norm(va)*np.linalg.norm(vb)+1e-8))
+            row.append(val)
+            cosine_matrix[a][b] = val
         print(f"      {a:<12}  "+'  '.join(f'{x:+.3f}' for x in row))
-    pca=PCA(n_components=2,random_state=42); Z=pca.fit_transform(X)
-    try:
-        Zt=TSNE(n_components=2,random_state=42,perplexity=min(TSNE_PERPLEXITY,max(5,len(X)//4))).fit_transform(X) if len(X)<4000 else None
-    except Exception:
-        Zt=None
-    os.makedirs(VIZ_SAVE_DIR,exist_ok=True)
-    fig,axes=plt.subplots(1,2 if Zt is not None else 1,figsize=(14,6))
-    if Zt is None: axes=[axes]
-    cmap_pool = ['#888888','#ff6464','#ffd732']
-    cmap = {k: cmap_pool[i] for i, k in enumerate(EMBED_LABELS)}
-    for ax,ZZ,ttl in zip(axes,[Z]+([Zt] if Zt is not None else []),['PCA','t-SNE']):
-        if ZZ is None: continue
-        for k in have:
-            m=y==k
-            ax.scatter(ZZ[m,0],ZZ[m,1],s=3,alpha=0.35,label=names[k],c=cmap[k])
-        ax.set_title(ttl); ax.legend(markerscale=2,fontsize=8)
-    fig.suptitle(f'Decoder embedding audit  epoch {epoch}  (n={len(X)})',fontsize=12)
-    fn=os.path.join(VIZ_SAVE_DIR,f'embed_audit_ep{epoch:03d}.png')
-    fig.savefig(fn,dpi=130,bbox_inches='tight'); plt.close(fig)
-    print(f"  [EMBED] saved {fn}")
+
+    plot_path = None
+    if _HAS_MPL:
+        try:
+            from sklearn.decomposition import PCA
+            from sklearn.manifold import TSNE
+            pca=PCA(n_components=2,random_state=42); Z=pca.fit_transform(X)
+            try:
+                Zt=TSNE(n_components=2,random_state=42,perplexity=min(TSNE_PERPLEXITY,max(5,len(X)//4))).fit_transform(X) if len(X)<4000 else None
+            except Exception:
+                Zt=None
+            os.makedirs(VIZ_SAVE_DIR,exist_ok=True)
+            fig,axes=plt.subplots(1,2 if Zt is not None else 1,figsize=(14,6))
+            if Zt is None: axes=[axes]
+            cmap_pool = ['#888888','#ff6464','#ffd732']
+            cmap = {k: cmap_pool[i] for i, k in enumerate(EMBED_LABELS)}
+            for ax,ZZ,ttl in zip(axes,[Z]+([Zt] if Zt is not None else []),['PCA','t-SNE']):
+                if ZZ is None: continue
+                for k in have:
+                    m=y==k
+                    ax.scatter(ZZ[m,0],ZZ[m,1],s=3,alpha=0.35,label=names[k],c=cmap[k])
+                ax.set_title(ttl); ax.legend(markerscale=2,fontsize=8)
+            fig.suptitle(f'Decoder embedding audit  epoch {epoch}  (n={len(X)})',fontsize=12)
+            fn=os.path.join(VIZ_SAVE_DIR,f'embed_audit_ep{epoch:03d}.png')
+            fig.savefig(fn,dpi=130,bbox_inches='tight'); plt.close(fig)
+            plot_path = fn
+            print(f"  [EMBED] saved {fn}")
+        except Exception as e:
+            print(f"  [EMBED] plot skipped: {e}")
+
+    return {'epoch': epoch, 'n_voxels': int(len(X)), 'classes': keys,
+            'cosine_matrix': cosine_matrix, 'plot_path': plot_path}
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  TTA / DS WEIGHTS
@@ -1857,67 +1961,130 @@ def get_ds_weights(epoch):
 # ══════════════════════════════════════════════════════════════════════════════
 def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 use_et_branch=False, use_consistency=False, total_epochs=None,
-                _gn_ema_state=None):
+                _gn_ema_state=None, log_batch_interval=None, max_consecutive_ooms=None):
     """
     v14: single coherent region-based loss, no aux losses, no consistency,
     no ET branch. Keeps adaptive grad-norm spike detection from v13.
     """
     if _gn_ema_state is None:
         _gn_ema_state = {'ema': 1.0}
+    if log_batch_interval is None:
+        log_batch_interval = LOG_BATCH_INTERVAL
+    if max_consecutive_ooms is None:
+        max_consecutive_ooms = MAX_CONSECUTIVE_OOMS
     gn_ema = _gn_ema_state.get('ema', 1.0)
 
+    is_tty = sys.stdout.isatty()
+    use_amp = (device is not None and getattr(device, "type", "") == "cuda")
+    non_blocking = use_amp
+
     model.train()
-    totals = defaultdict(float); n_up = 0
-    pbar = tqdm(loader, desc=f"Epoch {epoch:3d} [train]")
+    totals = defaultdict(float)
+    n_up = 0; n_oom = 0; n_grad_skip = 0
+    consecutive_oom = 0; accum_pending = 0
+    last_loss_val = 0.0; last_gn = 0.0
+    t_ep_start = time.perf_counter()
+    try:
+        n_batches = len(loader)
+    except TypeError:
+        n_batches = None
+
+    pbar = tqdm(loader, desc=f"Epoch {epoch:3d} [train]", disable=(not is_tty))
     optimizer.zero_grad(set_to_none=True)
 
+    def _run_optimizer_step(loss_val_scaled):
+        nonlocal gn_ema, n_up, n_grad_skip, accum_pending, last_gn
+        scaler.unscale_(optimizer)
+        gn = sum(p.grad.data.norm(2).item() ** 2
+                 for p in model.parameters() if p.grad is not None) ** 0.5
+        if math.isfinite(gn):
+            gn_ema = GRAD_NORM_EMA_ALPHA * gn_ema + (1 - GRAD_NORM_EMA_ALPHA) * gn
+        spike = (not math.isfinite(gn)) or (gn > GRAD_NORM_SPIKE_MULT * gn_ema and gn > GRAD_CLIP)
+        if spike:
+            print(f"\n  [GRAD-GUARD] ep{epoch}: "
+                  f"gn={'INF' if not math.isfinite(gn) else f'{gn:.2f}'} "
+                  f"(ema={gn_ema:.2f}) — skip")
+            scaler.update(); optimizer.zero_grad(set_to_none=True)
+            n_grad_skip += 1
+        else:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
+            scaler.step(optimizer); scaler.update()
+            optimizer.zero_grad(set_to_none=True)
+            totals['gn'] += gn
+            totals['seg'] += loss_val_scaled
+            n_up += 1
+        last_gn = gn
+        accum_pending = 0
+        return gn
+
     for bi, (inputs, targets) in enumerate(pbar):
-        inputs  = inputs.to(device, non_blocking=True)
-        targets = targets.to(device, non_blocking=True)
         try:
-            with autocast(device_type=device.type):
+            inputs  = inputs.to(device, non_blocking=non_blocking)
+            targets = targets.to(device, non_blocking=non_blocking)
+            with autocast(device_type=device.type, enabled=use_amp):
                 outputs, _ = model(inputs, lbl=targets)   # list of DS logits
                 loss = criterion(outputs, targets) / ACCUM_STEPS
 
             if not torch.isfinite(loss):
                 optimizer.zero_grad(set_to_none=True)
+                accum_pending = 0
+                consecutive_oom = 0
                 continue
 
             scaler.scale(loss).backward()
-            if (bi + 1) % ACCUM_STEPS == 0:
-                scaler.unscale_(optimizer)
-                gn = sum(p.grad.data.norm(2).item() ** 2
-                         for p in model.parameters() if p.grad is not None) ** 0.5
-                if math.isfinite(gn):
-                    gn_ema = GRAD_NORM_EMA_ALPHA * gn_ema + (1 - GRAD_NORM_EMA_ALPHA) * gn
-                spike = (not math.isfinite(gn)) or (gn > GRAD_NORM_SPIKE_MULT * gn_ema and gn > GRAD_CLIP)
-                if spike:
-                    print(f"\n  [GRAD-GUARD] ep{epoch} bi={bi}: "
-                          f"gn={'INF' if not math.isfinite(gn) else f'{gn:.2f}'} "
-                          f"(ema={gn_ema:.2f}) — skip")
-                    scaler.update(); optimizer.zero_grad(set_to_none=True)
-                    totals['gn'] += min(gn_ema * 2, 5.0)
-                else:
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
-                    scaler.step(optimizer); scaler.update()
-                    optimizer.zero_grad(set_to_none=True)
-                    totals['gn'] += gn
-                totals['seg'] += float(loss.item()) * ACCUM_STEPS
-                n_up += 1
-                pbar.set_postfix(loss=f'{float(loss.item())*ACCUM_STEPS:.3f}',
-                                 gn=f'{gn:.2f}' if math.isfinite(gn) else 'INF',
-                                 ema=f'{gn_ema:.2f}')
+            consecutive_oom = 0
+            accum_pending += 1
+            last_loss_val = float(loss.item()) * ACCUM_STEPS
+
+            if accum_pending >= ACCUM_STEPS:
+                gn = _run_optimizer_step(last_loss_val)
+                if is_tty:
+                    pbar.set_postfix(loss=f'{last_loss_val:.3f}',
+                                     gn=f'{gn:.2f}' if math.isfinite(gn) else 'INF',
+                                     ema=f'{gn_ema:.2f}')
+
+            if (not is_tty) and (
+                bi == 0
+                or (log_batch_interval > 0 and (bi + 1) % log_batch_interval == 0)
+                or (n_batches is not None and (bi + 1) == n_batches)
+            ):
+                tot_str = f"/{total_epochs}" if total_epochs else ""
+                nb_str = f"/{n_batches}" if n_batches is not None else ""
+                gn_str = f"{last_gn:.2f}" if math.isfinite(last_gn) else "INF"
+                print(f"[train] ep={epoch}{tot_str} batch={bi+1}{nb_str} "
+                      f"loss={last_loss_val:.4f} gn={gn_str} ema={gn_ema:.2f} "
+                      f"elapsed={time.perf_counter()-t_ep_start:.1f}s")
         except torch.cuda.OutOfMemoryError:
-            torch.cuda.empty_cache(); gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            gc.collect()
             optimizer.zero_grad(set_to_none=True)
-            print(f"  [OOM] ep{epoch} bi={bi} skipped")
+            accum_pending = 0
+            n_oom += 1
+            consecutive_oom += 1
+            print(f"  [OOM] ep{epoch} bi={bi} skipped (consecutive={consecutive_oom}/{max_consecutive_ooms})")
+            if consecutive_oom >= max_consecutive_ooms:
+                raise RuntimeError(
+                    f"Aborting epoch {epoch}: {consecutive_oom} consecutive OutOfMemoryError batches "
+                    f"(max={max_consecutive_ooms})"
+                )
+
+    if accum_pending > 0:
+        _run_optimizer_step(last_loss_val)
+
+    if n_up == 0:
+        raise RuntimeError(
+            f"Zero optimizer updates completed in epoch {epoch} "
+            f"(oom_skipped={n_oom}, grad_skipped={n_grad_skip})"
+        )
 
     _gn_ema_state['ema'] = gn_ema
     n = max(1, n_up)
     out = {k: v / n for k, v in totals.items()}
     out.update({'meta': 0., 'supcon': 0., 'topo': 0., 'ent': 0.,
                 'struct': 0., 'frag': 0., 'et_b': -1., 'consist': -1.,
-                'dis': -1., 'aux_scale_ep': 0., 'gn_ema': gn_ema})
+                'dis': -1., 'aux_scale_ep': 0., 'gn_ema': gn_ema,
+                'n_up': n_up, 'n_oom': n_oom, 'n_grad_skip': n_grad_skip})
     return out
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1966,11 +2133,13 @@ def validate_hd95(model, val_files, device, n=HD95_EVAL_N_CASES, epoch=0):
 @torch.no_grad()
 def validate(model, loader, criterion, device, use_tta=False):
     model.eval()
+    use_amp = (device is not None and getattr(device, "type", "") == "cuda")
+    non_blocking = use_amp
     tot_loss=0.; raw_cd=defaultdict(list); post_cd=defaultdict(list)
     raw_lm=[]; post_lm=[]; raw_md=[]; post_md=[]
-    for inputs,targets in tqdm(loader,desc="             [val] ",leave=False):
-        inputs=inputs.to(device,non_blocking=True); targets=targets.to(device,non_blocking=True)
-        with autocast(device_type=device.type):
+    for inputs,targets in tqdm(loader,desc="             [val] ",leave=False,disable=(not sys.stdout.isatty())):
+        inputs=inputs.to(device,non_blocking=non_blocking); targets=targets.to(device,non_blocking=non_blocking)
+        with autocast(device_type=device.type, enabled=use_amp):
             out=predict_tta(model,inputs) if use_tta else model(inputs)
             loss=criterion(out,targets)
         tot_loss+=loss.item()
@@ -2094,8 +2263,12 @@ def save_checkpoint(path, model, opt, sched, scaler, epoch, best_score,
     try:
         _safe_save(p,path); sz=os.path.getsize(path)/1e6
         print(f"  [ckpt-local] ep={epoch}  {sz:.1f} MB")
-        try: os.makedirs(os.path.dirname(DRIVE_CKPT_PATH),exist_ok=True); _shutil.copy2(path,DRIVE_CKPT_PATH); print("  [ckpt-drive] ✓")
-        except Exception as e: print(f"  [WARN] drive: {e}")
+        if DRIVE_CKPT_PATH and os.path.realpath(path) != os.path.realpath(DRIVE_CKPT_PATH):
+            try:
+                _atomic_copy_file(path, DRIVE_CKPT_PATH)
+                print("  [ckpt-drive] ✓")
+            except Exception as e:
+                print(f"  [WARN] drive: {e}")
     except Exception as e: print(f"  [ERROR] ckpt: {e}")
 
 def load_checkpoint(path, model, opt, sched, scaler, device):
@@ -2301,16 +2474,206 @@ def save_prob_maps(model, val_files, epoch, device, n=PROB_MAP_NUM_CASES):
             np.save(os.path.join(PROB_MAP_SAVE_DIR,f"ep{epoch:03d}_{cn}_gt.npy"),lp)
         except Exception as e: print(f"  [ProbMap] {e}")
 
+def parse_exclude_ids(raw_values) -> list[str]:
+    if raw_values is None:
+        return list(DEFAULT_EXCLUDE_IDS)
+    if isinstance(raw_values, str):
+        raw_values = [raw_values]
+    out = []
+    seen = set()
+    for item in raw_values:
+        if not item:
+            continue
+        for tok in str(item).split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            canon = tok if tok.endswith(".pt") else f"{tok}.pt"
+            if canon not in seen:
+                seen.add(canon)
+                out.append(canon)
+    return out
+
+
+def load_or_create_splits(all_files, splits_path, exclude_ids, max_scans=None, test_size=0.15, seed=42):
+    all_files = sorted(all_files, key=os.path.basename)
+    exclude_set = set(parse_exclude_ids(exclude_ids))
+    by_name = {os.path.basename(p): p for p in all_files}
+
+    if splits_path and os.path.exists(splits_path) and os.path.getsize(splits_path) > 0:
+        with open(splits_path, "r", encoding="utf-8") as f:
+            data = _json.load(f)
+        train_ids = list(data["train_ids"])
+        val_ids = list(data["val_ids"])
+        overlap = set(train_ids) & set(val_ids)
+        if overlap:
+            raise ValueError(f"Train/val split leakage detected in {splits_path}: {sorted(overlap)}")
+        bad_excl = [i for i in (train_ids + val_ids) if i in exclude_set]
+        if bad_excl:
+            raise ValueError(f"Excluded scan ID(s) found in locked split {splits_path}: {bad_excl}")
+        n_split = len(train_ids) + len(val_ids)
+        if max_scans is not None and max_scans != n_split:
+            raise ValueError(
+                f"--max-scans={max_scans} mismatches locked split size={n_split} in {splits_path}"
+            )
+        if data.get("max_scans") is not None and max_scans is None and len(all_files) > data.get("n_total", n_split):
+            raise ValueError(
+                f"Locked split {splits_path} was created with max_scans={data.get('max_scans')} "
+                f"(n_total={data.get('n_total')}), cannot silently reuse for full run ({len(all_files)} scans)"
+            )
+        missing = [i for i in (train_ids + val_ids) if i not in by_name]
+        if missing:
+            raise FileNotFoundError(f"Split {splits_path} references missing scans: {missing}")
+        train_f = [by_name[i] for i in train_ids]
+        val_f = [by_name[i] for i in val_ids]
+        print(f"  [SPLITS] Loaded locked split {splits_path} (train={len(train_f)}, val={len(val_f)})")
+        return train_f, val_f
+
+    selected = all_files[:max_scans] if max_scans is not None else list(all_files)
+    if len(selected) < 2:
+        raise ValueError(f"Need at least 2 valid scans to split, found {len(selected)}")
+    train_f, val_f = train_test_split(selected, test_size=test_size, random_state=seed)
+    payload = {
+        "version": 1,
+        "seed": seed,
+        "test_size": test_size,
+        "excluded_ids": sorted(exclude_set),
+        "max_scans": max_scans,
+        "n_total": len(selected),
+        "n_train": len(train_f),
+        "n_val": len(val_f),
+        "train_ids": [os.path.basename(p) for p in train_f],
+        "val_ids": [os.path.basename(p) for p in val_f],
+    }
+    if splits_path:
+        _atomic_write_json(splits_path, payload)
+        print(f"  [SPLITS] Created locked split {splits_path} (train={len(train_f)}, val={len(val_f)})")
+    return train_f, val_f
+
+
+def stage_files_locally(files, stage_dir) -> list[str]:
+    if not files:
+        return []
+    os.makedirs(stage_dir, exist_ok=True)
+    if os.path.realpath(os.path.dirname(files[0])) == os.path.realpath(stage_dir):
+        print(f"  [STAGE-LOCAL] source already in {stage_dir}; skipping copy ({len(files)} files)")
+        return list(files)
+
+    t0 = time.perf_counter()
+    to_copy = []
+    already_staged = []
+    for src in files:
+        dst = os.path.join(stage_dir, os.path.basename(src))
+        src_sz = os.path.getsize(src)
+        if os.path.exists(dst) and os.path.getsize(dst) == src_sz and src_sz > 0:
+            already_staged.append((src, dst))
+        else:
+            to_copy.append((src, dst))
+
+    bytes_needed = sum(os.path.getsize(src) for src, _ in to_copy)
+    if bytes_needed > 0:
+        free_bytes = _shutil.disk_usage(stage_dir).free
+        margin = min(2 * 1024**3, max(1024**2, int(0.10 * bytes_needed)))
+        if free_bytes < bytes_needed + margin:
+            raise RuntimeError(
+                f"Insufficient disk space in {stage_dir}: need {(bytes_needed + margin)/1024**3:.2f} GB "
+                f"(files={bytes_needed/1024**3:.2f} GB + margin={margin/1024**3:.2f} GB), "
+                f"available={free_bytes/1024**3:.2f} GB"
+            )
+
+    for src, dst in to_copy:
+        _atomic_copy_file(src, dst)
+
+    total_bytes = sum(os.path.getsize(os.path.join(stage_dir, os.path.basename(p))) for p in files)
+    elapsed = time.perf_counter() - t0
+    print(f"  [STAGE-LOCAL] dir={stage_dir} copied={len(to_copy)} skipped={len(already_staged)} "
+          f"total={len(files)} size={total_bytes/1024**3:.2f}GB elapsed={elapsed:.1f}s")
+    return [os.path.join(stage_dir, os.path.basename(p)) for p in files]
+
+
+def build_resume_command(args, data_dir=None) -> str:
+    script = os.path.basename(__file__)
+    orig_data_dir = data_dir if data_dir is not None else getattr(args, "data_dir", DATA_DIR)
+    parts = ["python3", shlex.quote(script), "--data-dir", shlex.quote(orig_data_dir)]
+    if getattr(args, "output_dir", None):
+        parts.extend(["--output-dir", shlex.quote(args.output_dir)])
+    if getattr(args, "local_ckpt_dir", None):
+        parts.extend(["--local-ckpt-dir", shlex.quote(args.local_ckpt_dir)])
+    epochs_val = getattr(args, "epochs", None)
+    if epochs_val is not None:
+        parts.extend(["--epochs", str(epochs_val)])
+    if getattr(args, "max_scans", None) is not None:
+        parts.extend(["--max-scans", str(args.max_scans)])
+    if getattr(args, "batch_size", BATCH_SIZE) != 2:
+        parts.extend(["--batch-size", str(args.batch_size)])
+    if getattr(args, "accum_steps", ACCUM_STEPS) != 3:
+        parts.extend(["--accum-steps", str(args.accum_steps)])
+    if getattr(args, "num_workers", NUM_WORKERS) != 1:
+        parts.extend(["--num-workers", str(args.num_workers)])
+    if getattr(args, "cache_size_gb", CACHE_SIZE_GB) != 100.0:
+        parts.extend(["--cache-size-gb", str(args.cache_size_gb)])
+    parts.extend(["--hd95-interval", str(getattr(args, "hd95_interval", HD95_EVAL_INTERVAL))])
+    if getattr(args, "skip_ep1_hd95", False):
+        parts.append("--skip-ep1-hd95")
+    if getattr(args, "prob_map_interval", PROB_MAP_INTERVAL) != 5:
+        parts.extend(["--prob-map-interval", str(args.prob_map_interval)])
+    raw_excl = getattr(args, "exclude_ids", None)
+    if raw_excl is not None:
+        parsed_excl = parse_exclude_ids(raw_excl)
+        if not parsed_excl:
+            parts.extend(["--exclude-ids", '""'])
+        else:
+            parts.extend(["--exclude-ids", shlex.quote(",".join(parsed_excl))])
+    if getattr(args, "splits_file", None):
+        parts.extend(["--splits-file", shlex.quote(args.splits_file)])
+    if getattr(args, "stage_local", False):
+        parts.append("--stage-local")
+        if getattr(args, "stage_dir", None):
+            parts.extend(["--stage-dir", shlex.quote(args.stage_dir)])
+    if getattr(args, "calibrate_l4", False):
+        parts.append("--calibrate-l4")
+    if getattr(args, "no_early_stopping", False):
+        parts.append("--no-early-stopping")
+    else:
+        parts.extend(["--early-stopping-patience", str(getattr(args, "early_stopping_patience", EARLY_STOPPING_PATIENCE))])
+    if getattr(args, "slow_epoch_threshold_min", 0.0) > 0:
+        parts.extend(["--slow-epoch-threshold-min", str(args.slow_epoch_threshold_min)])
+    if getattr(args, "embed_analysis_every", EMBED_ANALYSIS_EVERY) != 6:
+        parts.extend(["--embed-analysis-every", str(args.embed_analysis_every)])
+    if getattr(args, "embed_max_voxels", EMBED_MAX_VOXELS) != 4096:
+        parts.extend(["--embed-max-voxels", str(args.embed_max_voxels)])
+    if getattr(args, "log_batch_interval", LOG_BATCH_INTERVAL) != 20:
+        parts.extend(["--log-batch-interval", str(args.log_batch_interval)])
+    if getattr(args, "metrics_file", None):
+        parts.extend(["--metrics-file", shlex.quote(args.metrics_file)])
+    if getattr(args, "pid_file", None):
+        parts.extend(["--pid-file", shlex.quote(args.pid_file)])
+    if getattr(args, "status_file", None):
+        parts.extend(["--status-file", shlex.quote(args.status_file)])
+    return " ".join(parts)
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  MAIN TRAINING LOOP
 # ══════════════════════════════════════════════════════════════════════════════
-def run_training(train_f, val_f, flags=None):
+def run_training(train_f, val_f, flags=None, args=None):
     global USE_SIGMOID_HEADS,USE_ET_BRANCH,USE_CONSISTENCY,USE_ET_CURRICULUM
+    global RESUME_FROM_CHECKPOINT, RESUME_CHECKPOINT_PATH
     if flags:
         USE_SIGMOID_HEADS=flags.get('sig',USE_SIGMOID_HEADS)
         USE_ET_BRANCH    =flags.get('etb',USE_ET_BRANCH)
         USE_CONSISTENCY  =flags.get('con',USE_CONSISTENCY)
         USE_ET_CURRICULUM=flags.get('cur',USE_ET_CURRICULUM)
+
+    configure_runtime(DEVICE)
+    no_resume = getattr(args, "no_resume", False) if args is not None else False
+    if no_resume:
+        RESUME_FROM_CHECKPOINT = False
+        RESUME_CHECKPOINT_PATH = LOCAL_CKPT_PATH
+    else:
+        _rp = _find_resume_checkpoint(LOCAL_CKPT_PATH, DRIVE_CKPT_PATH)
+        RESUME_FROM_CHECKPOINT = _rp is not None
+        RESUME_CHECKPOINT_PATH = _rp or LOCAL_CKPT_PATH
 
     print(f"\n  Flags: sigmoid={USE_SIGMOID_HEADS}  et_branch={USE_ET_BRANCH}  "
           f"consistency={USE_CONSISTENCY}  curriculum={USE_ET_CURRICULUM}")
@@ -2318,30 +2681,25 @@ def run_training(train_f, val_f, flags=None):
           f"ET_CURR_START={ET_CURRICULUM_START}  FOCAL_GAMMA={FOCAL_GAMMA}  "
           f"STAGE1_EPOCHS={STAGE1_EPOCHS}  WARMUP={WARMUP_EPOCHS}")
     print("  [Train Dataset]")
-    tds=ImprovedBraTSDataset(train_f,PATCH_SIZE,PATCHES_PER_SCAN_TRAIN,True,CACHE_SIZE_GB)
+    tds=ImprovedBraTSDataset(train_f,PATCH_SIZE,PATCHES_PER_SCAN_TRAIN,True,CACHE_SIZE_GB,num_workers=NUM_WORKERS)
     print("  [Val Dataset]")
-    vds=ImprovedBraTSDataset(val_f,  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,min(4.,CACHE_SIZE_GB))
+    vds=ImprovedBraTSDataset(val_f,  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,min(4.,CACHE_SIZE_GB),num_workers=NUM_WORKERS)
 
     def mk_loader(ds,sh,dl=False):
-        # v17: persistent_workers=True + pin_memory=True (V17-5). v16 left
-        # persistent_workers unset (defaults False) with a forced 'spawn' multiprocessing
-        # start method, so every `for batch in loader` in train_epoch/validate tore down
-        # and respawned the worker process — discarding the in-worker LRU scan cache and
-        # forcing a cold Drive-FUSE read storm every single epoch. With persistent_workers
-        # the worker (and its cache) survives for the lifetime of this DataLoader object,
-        # which is itself created once per run_training() call, outside the epoch loop.
-        # pin_memory=True now actually matches the non_blocking=True .to(device) calls
-        # already used in train_epoch/validate (previously a no-op mismatch).
-        kw=dict(batch_size=BATCH_SIZE,shuffle=sh,num_workers=0,pin_memory=True,drop_last=dl)
+        pin_mem = (DEVICE.type == 'cuda')
+        kw=dict(batch_size=BATCH_SIZE,shuffle=sh,num_workers=0,pin_memory=pin_mem,drop_last=dl)
         if NUM_WORKERS>0:
             try:
-                ld=DataLoader(ds,**{**kw,'num_workers':NUM_WORKERS,'persistent_workers':True})
+                ld=DataLoader(ds,**{**kw,'num_workers':NUM_WORKERS,'persistent_workers':True,'prefetch_factor':2})
                 next(iter(ld))
-                print(f"  DataLoader workers={NUM_WORKERS} persistent=True ✓"); return ld
-            except: print("  DataLoader fallback workers=0")
+                print(f"  DataLoader workers={NUM_WORKERS} persistent=True prefetch=2 ✓"); return ld
+            except Exception as e:
+                print(f"  DataLoader fallback workers=0 ({e})")
         print("  DataLoader: num_workers=0"); return DataLoader(ds,**kw)
 
     tld=mk_loader(tds,True,True); vld=mk_loader(vds,False)
+    prev_t_stats = tds.get_cache_stats()
+    prev_v_stats = vds.get_cache_stats()
     print(f"\n  Train={len(tld)} batches  Val={len(vld)} batches")
     model=UNet3D(f=INIT_FILTERS,use_sigmoid=USE_SIGMOID_HEADS,use_et_branch=USE_ET_BRANCH).to(DEVICE)
     print(f"  Params: {sum(p.numel() for p in model.parameters() if p.requires_grad)/1e6:.2f}M")
@@ -2352,15 +2710,22 @@ def run_training(train_f, val_f, flags=None):
             _aux_ids.update(id(p) for p in mod.parameters())
     _main_params = [p for p in model.parameters() if p.requires_grad and id(p) not in _aux_ids]
     _aux_params  = [p for p in model.parameters() if p.requires_grad and id(p) in _aux_ids]
-    opt=optim.AdamW([
+    param_groups = [
         {'params': _main_params, 'lr': INITIAL_LR},
         {'params': _aux_params,  'lr': INITIAL_LR * AUX_LR_SCALE, 'name': 'aux'}
-    ], weight_decay=WEIGHT_DECAY)
+    ]
+    if DEVICE.type == 'cuda':
+        try:
+            opt = optim.AdamW(param_groups, weight_decay=WEIGHT_DECAY, fused=True)
+        except (TypeError, RuntimeError):
+            opt = optim.AdamW(param_groups, weight_decay=WEIGHT_DECAY)
+    else:
+        opt = optim.AdamW(param_groups, weight_decay=WEIGHT_DECAY)
 
     def lrf(ep): return (ep+1)/WARMUP_EPOCHS if ep<WARMUP_EPOCHS else \
         0.5*(1+np.cos(np.pi*(ep-WARMUP_EPOCHS)/max(1,EPOCHS-WARMUP_EPOCHS)))
     sched=optim.lr_scheduler.LambdaLR(opt,lrf)
-    crit=SegLoss(USE_SIGMOID_HEADS).to(DEVICE); scaler=GradScaler()
+    crit=SegLoss(USE_SIGMOID_HEADS).to(DEVICE); scaler=_make_grad_scaler(DEVICE)
     start=1; best_score=0.; best_pd=0.; best_wt=0.; best_tc=0.; best_prec=0.
     pat=0; plt_cnt=0; prw=0.; prev_raw=None; prev_post=None; history=[]; last_hd95=None
     gn_ema_state={'ema': 2.0}   # [V13-2] persists across epochs
@@ -2373,6 +2738,26 @@ def run_training(train_f, val_f, flags=None):
         best_wt=st['best_wt_post']; best_tc=st['best_tc_post']; best_prec=st['best_prec']
         pat=st['patience']; plt_cnt=st['plateau_count']; prw=st['prev_raw_wt']; history=st['history']
 
+    started_at = _utc_now_iso()
+    _atomic_write_text(PID_PATH, f"{os.getpid()}\n")
+
+    def _write_status(status_val, **extra):
+        st_obj = {
+            "status": status_val,
+            "pid": os.getpid(),
+            "started_at": started_at,
+            "updated_at": _utc_now_iso(),
+            "epoch": extra.pop("epoch", start - 1),
+            "total_epochs": EPOCHS,
+            "best_score": float(extra.pop("best_score", best_score)),
+            "last_epoch_seconds": float(extra.pop("last_epoch_seconds", 0.0)),
+            "device": str(DEVICE),
+        }
+        st_obj.update(extra)
+        _atomic_write_json(STATUS_PATH, st_obj)
+
+    _write_status("running", epoch=start - 1, best_score=best_score, last_epoch_seconds=0.0)
+
     print(f"\n  Start ep={start}→{EPOCHS}  │  v18 DUAL-HEAD CASCADED (memory/throughput fix)  │  "
           f"CombScore=0.2·WT+0.2·TC+0.2·c3(CC)+0.15·c1(ET)+0.10·c2(NET)+0.15·c4(ED)")
     print(f"  BATCH_SIZE={BATCH_SIZE}  ACCUM_STEPS={ACCUM_STEPS}  (effective batch={BATCH_SIZE*ACCUM_STEPS}) — "
@@ -2382,77 +2767,244 @@ def run_training(train_f, val_f, flags=None):
           f"ET_LABEL={ET_LABEL}  NET_LABEL={NET_LABEL}  CC_LABEL={CC_LABEL}  ED_LABEL={ED_LABEL}  TC_LABELS={TC_LABELS}")
     print(f"  CE class weights: {CLS_CE_WEIGHTS}  │  WT_W={WT_LOSS_WEIGHT}  CLS_W={CLS_LOSS_WEIGHT}")
 
-    for epoch in range(start,EPOCHS+1):
-        stg=get_training_stage(epoch,EPOCHS)
-        tds.set_epoch(epoch,curriculum=USE_ET_CURRICULUM,training_stage=stg)
-        if hasattr(model,'training_stage'): model.training_stage=stg
-        aux_scale=min(1.,(epoch-1)/max(1,AUX_WARMUP_EPOCHS))
+    last_ep = start - 1
+    last_epoch_seconds = 0.0
+    epoch_durations = []
+    completion_reason = "completed_epochs"
+    os.makedirs(os.path.dirname(METRICS_PATH) or ".", exist_ok=True)
 
-        tr=train_epoch(model,tld,opt,crit,scaler,DEVICE,epoch,USE_ET_BRANCH,USE_CONSISTENCY,
-                       total_epochs=EPOCHS,_gn_ema_state=gn_ema_state)
-        raw_m,post_m=validate(model,vld,crit,DEVICE,use_tta=USE_TTA and epoch>TTA_START)
-        sched.step(); lr=opt.param_groups[0]['lr']
+    try:
+        for epoch in range(start, EPOCHS + 1):
+            last_ep = epoch
+            if DEVICE.type == 'cuda':
+                torch.cuda.reset_peak_memory_stats(DEVICE)
+            t_ep_start = time.perf_counter()
 
-        hd95_sum=None
-        if epoch%HD95_EVAL_INTERVAL==0 or epoch==1:
-            hd95_sum=validate_hd95(model,val_f,DEVICE,epoch=epoch); last_hd95=hd95_sum
+            stg = get_training_stage(epoch, EPOCHS)
+            tds.set_epoch(epoch, curriculum=USE_ET_CURRICULUM, training_stage=stg)
+            if hasattr(model, 'training_stage'): model.training_stage = stg
+            aux_scale = min(1., (epoch - 1) / max(1, AUX_WARMUP_EPOCHS))
 
-        bdiv=model.proto.bank.diversity(); c4h,c1h=tds.get_histograms()
-        log_epoch(epoch,tr,raw_m,post_m,prev_raw,prev_post,lr,c4h,c1h,bdiv,aux_scale,hd95_sum)
+            t_tr_start = time.perf_counter()
+            tr = train_epoch(model, tld, opt, crit, scaler, DEVICE, epoch, USE_ET_BRANCH, USE_CONSISTENCY,
+                             total_epochs=EPOCHS, _gn_ema_state=gn_ema_state,
+                             log_batch_interval=LOG_BATCH_INTERVAL,
+                             max_consecutive_ooms=MAX_CONSECUTIVE_OOMS)
+            train_seconds = time.perf_counter() - t_tr_start
 
-        rw =raw_m['class_dice'].get('WT',-1.); pw=post_m['class_dice'].get('WT',-1.)
-        pt =post_m['class_dice'].get('TC',-1.); pwr=post_m['class_dice'].get('WT_recall',-1.)
-        pwpr=post_m['class_dice'].get('WT_precision',-1.); pc1=post_m['class_dice'].get('c1',-1.)
-        pc1r=post_m['class_dice'].get('c1_recall',-1.);    pc3=post_m['class_dice'].get('c3',-1.)
-        pc4=post_m['class_dice'].get('c4',-1.);            pc4r=post_m['class_dice'].get('c4_recall',-1.)
-        fpc=post_m['lesion'].get('fp_components',0.);      lr2=post_m['lesion'].get('lesion_recall',0.)
-        nsd=post_m['lesion'].get('wt_nsd',-1.);            c4e=raw_m['lesion'].get('c4_entropy_mean',-1.)
-        cs=combined_score(post_m['class_dice']); fok=floor_ok(post_m['class_dice'])
+            t_val_start = time.perf_counter()
+            raw_m, post_m = validate(model, vld, crit, DEVICE, use_tta=USE_TTA and epoch > TTA_START)
+            val_seconds = time.perf_counter() - t_val_start
 
-        history.append({'epoch':epoch,'seg_loss':tr.get('seg',0),'raw_wt':rw,'post_wt':pw,
-                        'wt_recall':pwr,'c1_dice':pc1,'c1_recall':pc1r,'c3_dice':pc3,'c4_dice':pc4,
-                        'score':cs,'fp_per_case':fpc,'lesion_recall':lr2,'wt_nsd':nsd,'c4_entropy':c4e,
-                        'grad_norm':tr.get('gn',0),'gn_ema':tr.get('gn_ema',0),
-                        'et_b_loss':tr.get('et_b',-1.),'consist_loss':tr.get('consist',-1.),
-                        'bank_div':bdiv,
-                        'hd95_wt':last_hd95.get('wt_hd95',-1) if last_hd95 else -1})
-        log_trend(epoch,history)
+            sched.step(); lr = opt.param_groups[0]['lr']
 
-        if max(0.,rw)>prw+LR_PLATEAU_MIN_DELTA: prw=max(0.,rw); plt_cnt=0
-        else:
-            plt_cnt+=1
-            if plt_cnt>=LR_PLATEAU_THRESHOLD:
-                for g in opt.param_groups:
-                    if g.get('name') != 'aux':
-                        old=g['lr']; g['lr']*=LR_REDUCTION_FACTOR
-                        print(f"  [LR plateau {old:.7f}→{g['lr']:.7f}]")
-                plt_cnt=0
-        if max(0.,pwpr)>best_prec: best_prec=max(0.,pwpr); print(f"  New best WT prec: {best_prec:.4f}")
+            hd95_sum = None
+            hd95_seconds = 0.0
+            if HD95_EVAL_INTERVAL > 0 and ((epoch % HD95_EVAL_INTERVAL == 0) or (epoch == 1 and not HD95_SKIP_EP1)):
+                t_hd_start = time.perf_counter()
+                hd95_sum = validate_hd95(model, val_f, DEVICE, epoch=epoch); last_hd95 = hd95_sum
+                hd95_seconds = time.perf_counter() - t_hd_start
 
-        if fok and cs>best_score:
-            best_score=cs; best_pd=post_m['dice']; best_wt=pw; best_tc=pt; pat=0
-            payload={'model':model.state_dict(),'epoch':epoch,'combined_score':best_score,
-                     'wt_recall':pwr,'c1_dice':pc1,'c3_dice':pc3,'flags':flags_cur}
-            lb="/content/"+os.path.basename(MODEL_SAVE_PATH)   # v17: was hardcoded v13 (V17-6)
-            try: _safe_save(payload,lb); _shutil.copy2(lb,MODEL_SAVE_PATH)
-            except Exception as e: print(f"  [WARN] best save: {e}")
-            print(f"  ✓ Best Score={best_score:.4f}  WT_rec={pwr:.4f}  c1={pc1:.4f}  c3/ET={pc3:.4f}")
-        else:
-            pat+=1
-            if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f})")
+            cur_t_stats = tds.get_cache_stats()
+            cur_v_stats = vds.get_cache_stats()
+            t_hits = max(0, cur_t_stats['hits'] - prev_t_stats['hits'])
+            t_misses = max(0, cur_t_stats['misses'] - prev_t_stats['misses'])
+            t_evict = max(0, cur_t_stats['evictions'] - prev_t_stats['evictions'])
+            v_hits = max(0, cur_v_stats['hits'] - prev_v_stats['hits'])
+            v_misses = max(0, cur_v_stats['misses'] - prev_v_stats['misses'])
+            v_evict = max(0, cur_v_stats['evictions'] - prev_v_stats['evictions'])
+            prev_t_stats = cur_t_stats
+            prev_v_stats = cur_v_stats
+            cache_gb = (cur_t_stats['cache_bytes'] + cur_v_stats['cache_bytes']) / (1024 ** 3)
+            cache_entries = cur_t_stats['cache_entries'] + cur_v_stats['cache_entries']
 
-        if epoch%PROB_MAP_INTERVAL==0:
-            save_prob_maps(model,val_f,epoch,DEVICE)
-            save_rich_visualization(model,val_f,epoch,DEVICE,history=history)
-        if EMBED_ANALYSIS_EVERY>0 and epoch%EMBED_ANALYSIS_EVERY==0:
-            save_embedding_analysis(model,vld,epoch,DEVICE)
+            bdiv = model.proto.bank.diversity(); c4h, c1h = tds.get_histograms()
+            log_epoch(epoch, tr, raw_m, post_m, prev_raw, prev_post, lr, c4h, c1h, bdiv, aux_scale, hd95_sum)
+            print(f"[CACHE ep={epoch}] train hits={t_hits} misses={t_misses} evictions={t_evict} "
+                  f"entries={cur_t_stats['cache_entries']} size={cur_t_stats['cache_bytes']/(1024**3):.3f}GB | "
+                  f"val hits={v_hits} misses={v_misses} evictions={v_evict}")
 
-        save_checkpoint(LOCAL_CKPT_PATH,model,opt,sched,scaler,epoch,best_score,
-                        best_pd,best_wt,best_tc,best_prec,pat,plt_cnt,prw,history,
-                        flags_cur,gn_ema_state)
-        prev_raw=raw_m; prev_post=post_m
-        if pat>=EARLY_STOPPING_PATIENCE: print(f"\n  Early stop (patience={EARLY_STOPPING_PATIENCE})"); break
-        if epoch%10==0: gc.collect(); torch.cuda.empty_cache()
+            rw = raw_m['class_dice'].get('WT', -1.); pw = post_m['class_dice'].get('WT', -1.)
+            pt = post_m['class_dice'].get('TC', -1.); pwr = post_m['class_dice'].get('WT_recall', -1.)
+            pwpr = post_m['class_dice'].get('WT_precision', -1.); pc1 = post_m['class_dice'].get('c1', -1.)
+            pc1r = post_m['class_dice'].get('c1_recall', -1.); pc2 = post_m['class_dice'].get('c2', -1.)
+            pc3 = post_m['class_dice'].get('c3', -1.)
+            pc4 = post_m['class_dice'].get('c4', -1.); pc4r = post_m['class_dice'].get('c4_recall', -1.)
+            fpc = post_m['lesion'].get('fp_components', 0.); lr2 = post_m['lesion'].get('lesion_recall', 0.)
+            nsd = post_m['lesion'].get('wt_nsd', -1.); c4e = raw_m['lesion'].get('c4_entropy_mean', -1.)
+            cs = combined_score(post_m['class_dice']); fok = floor_ok(post_m['class_dice'])
+
+            history.append({'epoch':epoch,'seg_loss':tr.get('seg',0),'raw_wt':rw,'post_wt':pw,
+                            'wt_recall':pwr,'c1_dice':pc1,'c1_recall':pc1r,'c3_dice':pc3,'c4_dice':pc4,
+                            'score':cs,'fp_per_case':fpc,'lesion_recall':lr2,'wt_nsd':nsd,'c4_entropy':c4e,
+                            'grad_norm':tr.get('gn',0),'gn_ema':tr.get('gn_ema',0),
+                            'et_b_loss':tr.get('et_b',-1.),'consist_loss':tr.get('consist',-1.),
+                            'bank_div':bdiv,
+                            'hd95_wt':last_hd95.get('wt_hd95',-1) if last_hd95 else -1})
+            log_trend(epoch, history)
+
+            print(f"[EPOCH-SUMMARY] ep={epoch}/{EPOCHS} elapsed={time.perf_counter()-t_ep_start:.1f}s "
+                  f"seg_loss={tr.get('seg',0):.4f} val_loss={post_m.get('loss',0):.4f} "
+                  f"val_dice={post_m.get('dice',0):.4f} wt={pw:.4f} "
+                  f"c1={pc1:.4f} c2={pc2:.4f} c3={pc3:.4f} c4={pc4:.4f} "
+                  f"score={cs:.4f} lr={lr:.6f}")
+
+            if max(0., rw) > prw + LR_PLATEAU_MIN_DELTA: prw = max(0., rw); plt_cnt = 0
+            else:
+                plt_cnt += 1
+                if plt_cnt >= LR_PLATEAU_THRESHOLD:
+                    for g in opt.param_groups:
+                        if g.get('name') != 'aux':
+                            old = g['lr']; g['lr'] *= LR_REDUCTION_FACTOR
+                            print(f"  [LR plateau {old:.7f}→{g['lr']:.7f}]")
+                    plt_cnt = 0
+            if max(0., pwpr) > best_prec: best_prec = max(0., pwpr); print(f"  New best WT prec: {best_prec:.4f}")
+
+            if fok and cs > best_score:
+                best_score = cs; best_pd = post_m['dice']; best_wt = pw; best_tc = pt; pat = 0
+                payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
+                           'wt_recall': pwr, 'c1_dice': pc1, 'c3_dice': pc3, 'flags': flags_cur}
+                local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
+                try:
+                    if os.path.realpath(os.path.dirname(local_best)) != os.path.realpath(os.path.dirname(MODEL_SAVE_PATH)):
+                        _safe_save(payload, local_best)
+                        _atomic_copy_file(local_best, MODEL_SAVE_PATH)
+                    else:
+                        _safe_save(payload, MODEL_SAVE_PATH)
+                except Exception as e:
+                    print(f"  [WARN] best save: {e}")
+                print(f"  ✓ Best Score={best_score:.4f}  WT_rec={pwr:.4f}  c1={pc1:.4f}  c3/ET={pc3:.4f}")
+            else:
+                pat += 1
+                if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f})")
+
+            if PROB_MAP_INTERVAL > 0 and epoch % PROB_MAP_INTERVAL == 0:
+                save_prob_maps(model, val_f, epoch, DEVICE)
+                save_rich_visualization(model, val_f, epoch, DEVICE, history=history)
+            if (EMBED_ANALYSIS_EVERY > 0 and epoch % EMBED_ANALYSIS_EVERY == 0) or (EMBED_RUN_NOW and epoch == start):
+                save_embedding_analysis(model, vld, epoch, DEVICE, max_voxels=EMBED_MAX_VOXELS)
+
+            save_checkpoint(LOCAL_CKPT_PATH, model, opt, sched, scaler, epoch, best_score,
+                            best_pd, best_wt, best_tc, best_prec, pat, plt_cnt, prw, history,
+                            flags_cur, gn_ema_state)
+
+            epoch_seconds = time.perf_counter() - t_ep_start
+            last_epoch_seconds = epoch_seconds
+            epoch_durations.append((epoch, epoch_seconds))
+            peak_vram_gb = (torch.cuda.max_memory_allocated(DEVICE) / (1024 ** 3)) if DEVICE.type == 'cuda' else 0.0
+            slow_epoch_triggered = (SLOW_EPOCH_THRESHOLD_MIN > 0 and epoch_seconds > SLOW_EPOCH_THRESHOLD_MIN * 60.0)
+
+            if CALIBRATE_L4:
+                if epoch == 1:
+                    print(f"[CALIBRATION-L4] ep=1 (warm-up) duration={epoch_seconds:.1f}s ({epoch_seconds/60.0:.2f}m)")
+                else:
+                    warmup_s = epoch_durations[0][1]
+                    post_vals = [d for ep_i, d in epoch_durations if ep_i > 1]
+                    post_mean = float(np.mean(post_vals)) if post_vals else epoch_seconds
+                    proj_120_h = (warmup_s + 119.0 * post_mean) / 3600.0
+                    thr_note = f"slow_threshold_exceeded={slow_epoch_triggered}" if SLOW_EPOCH_THRESHOLD_MIN > 0 else "threshold=off"
+                    print(f"[CALIBRATION-L4] ep={epoch} duration={epoch_seconds:.1f}s "
+                          f"post_warmup_mean={post_mean:.1f}s proj_120ep={proj_120_h:.2f}h {thr_note}")
+
+            metric_row = {
+                "epoch": epoch,
+                "total_epochs": EPOCHS,
+                "timestamp": _utc_now_iso(),
+                "epoch_seconds": round(epoch_seconds, 3),
+                "train_seconds": round(train_seconds, 3),
+                "val_seconds": round(val_seconds, 3),
+                "hd95_seconds": round(hd95_seconds, 3),
+                "seg_loss": float(tr.get('seg', 0.0)),
+                "val_loss": float(post_m.get('loss', 0.0)),
+                "lr": float(lr),
+                "grad_norm": float(tr.get('gn', 0.0)),
+                "gn_ema": float(tr.get('gn_ema', 0.0)),
+                "val_dice_mean": float(post_m.get('dice', 0.0)),
+                "combined_score": float(cs),
+                "floor_ok": bool(fok),
+                "raw_wt": float(rw),
+                "post_wt": float(pw),
+                "wt_recall": float(pwr),
+                "wt_precision": float(pwpr),
+                "post_tc": float(pt),
+                "c1_dice": float(pc1),
+                "c2_dice": float(pc2),
+                "c3_dice": float(pc3),
+                "c4_dice": float(pc4),
+                "dice_et": float(pc1),
+                "dice_net": float(pc2),
+                "dice_cc": float(pc3),
+                "dice_ed": float(pc4),
+                "wt_nsd": float(nsd),
+                "hd95_wt": float(last_hd95.get('wt_hd95', -1.0)) if last_hd95 else -1.0,
+                "hd95_c1": float(last_hd95.get('c1_hd95', -1.0)) if last_hd95 else -1.0,
+                "hd95_c2": float(last_hd95.get('c2_hd95', -1.0)) if last_hd95 else -1.0,
+                "hd95_c3": float(last_hd95.get('c3_hd95', -1.0)) if last_hd95 else -1.0,
+                "hd95_c4": float(last_hd95.get('c4_hd95', -1.0)) if last_hd95 else -1.0,
+                "n_updates": int(tr.get('n_up', 0)),
+                "n_oom_skipped": int(tr.get('n_oom', 0)),
+                "n_grad_skipped": int(tr.get('n_grad_skip', 0)),
+                "cache_hits": int(t_hits + v_hits),
+                "cache_misses": int(t_misses + v_misses),
+                "cache_evictions": int(t_evict + v_evict),
+                "cache_entries": int(cache_entries),
+                "cache_gb": round(cache_gb, 4),
+                "peak_vram_gb": round(peak_vram_gb, 4),
+                "slow_epoch_triggered": bool(slow_epoch_triggered),
+            }
+            with open(METRICS_PATH, "a", encoding="utf-8") as mf:
+                mf.write(_json.dumps(metric_row) + "\n")
+                mf.flush()
+
+            _write_status("running", epoch=epoch, best_score=best_score, last_epoch_seconds=round(epoch_seconds, 3))
+
+            if slow_epoch_triggered:
+                obs_min = epoch_seconds / 60.0
+                resume_cmd = build_resume_command(args) if args is not None else f"python3 {os.path.basename(__file__)} --data-dir {shlex.quote(DATA_DIR)}"
+                print(f"\n[SLOW-EPOCH ALERT] ep={epoch} duration={obs_min:.2f}m > threshold={SLOW_EPOCH_THRESHOLD_MIN:.2f}m! "
+                      f"Recommended GPU: A100\n[SLOW-EPOCH RESUME] {resume_cmd}")
+                if EXIT_ON_SLOW_EPOCH:
+                    _write_status(
+                        "completed",
+                        ended_at=_utc_now_iso(),
+                        epoch=epoch,
+                        best_score=best_score,
+                        last_epoch_seconds=round(epoch_seconds, 3),
+                        reason="slow_epoch_threshold_exceeded",
+                        recommended_gpu="A100",
+                        resume_command=resume_cmd,
+                    )
+                    print("  [SLOW-EPOCH EXIT] Resume checkpoint saved; exiting cleanly (code 0) for A100 switch.")
+                    return
+
+            prev_raw = raw_m; prev_post = post_m
+            if EARLY_STOPPING_PATIENCE > 0 and pat >= EARLY_STOPPING_PATIENCE:
+                completion_reason = "early_stopping"
+                print(f"\n  Early stop (patience={EARLY_STOPPING_PATIENCE})")
+                break
+            if epoch % 10 == 0:
+                gc.collect()
+                if DEVICE.type == 'cuda':
+                    torch.cuda.empty_cache()
+
+        _write_status(
+            "completed",
+            ended_at=_utc_now_iso(),
+            epoch=last_ep,
+            best_score=best_score,
+            last_epoch_seconds=round(last_epoch_seconds, 3),
+            reason=completion_reason,
+        )
+    except Exception as exc:
+        _write_status(
+            "failed",
+            ended_at=_utc_now_iso(),
+            epoch=last_ep,
+            best_score=best_score,
+            last_epoch_seconds=round(last_epoch_seconds, 3),
+            error=str(exc),
+        )
+        raise
 
     print(f"\n  ══ COMPLETE ══  Best={best_score:.4f}  WT={best_wt:.4f}  TC={best_tc:.4f}")
     if last_hd95: print(f"  WT HD95={last_hd95.get('wt_hd95',-1):.1f}mm  ET HD95={last_hd95.get('c1_hd95',-1):.1f}mm")
@@ -2529,14 +3081,219 @@ def run_alignment_self_check():
 # ══════════════════════════════════════════════════════════════════════════════
 #  ENTRY POINT
 # ══════════════════════════════════════════════════════════════════════════════
-def main():
-    global EPOCHS, PATCHES_PER_SCAN_TRAIN, PATCHES_PER_SCAN_VAL, CACHE_SIZE_GB
-    global INIT_FILTERS, EXPERIMENT_MODE, STAGE1_EPOCHS, WARMUP_EPOCHS, AUX_WARMUP_EPOCHS
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="BraTS-PEDs 2025 v18 Dual-Head UNet3D Training CLI")
+    p.add_argument("--data-dir", type=str, default="/content/drive/MyDrive/InputScans_Final",
+                   help="Source directory containing preprocessed .pt scans.")
+    p.add_argument("--output-dir", type=str, default=None,
+                   help="Unified output directory for checkpoints, splits, logs, prob maps, viz.")
+    p.add_argument("--local-ckpt-dir", type=str, default=None,
+                   help="Optional override for local fast checkpoint staging dir.")
+    p.add_argument("--epochs", type=int, default=None,
+                   help="Total epochs (defaults to 15 with --calibrate-l4, else 120).")
+    p.add_argument("--max-scans", type=int, default=None,
+                   help="Cap total valid scans after --exclude-ids filtering (does NOT enable MINI_MODE).")
+    p.add_argument("--batch-size", type=int, default=2, help="Micro-batch size (BATCH_SIZE).")
+    p.add_argument("--accum-steps", type=int, default=3, help="Gradient accumulation steps (ACCUM_STEPS).")
+    p.add_argument("--num-workers", type=int, default=1, help="DataLoader worker count (NUM_WORKERS).")
+    p.add_argument("--cache-size-gb", type=float, default=100.0, help="Requested RAM cache limit in GB.")
+    p.add_argument("--patches-per-scan-train", type=int, default=4, help="Training patches per scan per epoch.")
+    p.add_argument("--patches-per-scan-val", type=int, default=2, help="Validation patches per scan per epoch.")
+    p.add_argument("--hd95-interval", type=int, default=5, help="Run validate_hd95 every N epochs (0 disables).")
+    p.add_argument("--skip-ep1-hd95", action="store_true", help="Skip epoch-1 validate_hd95 sanity eval.")
+    p.add_argument("--prob-map-interval", type=int, default=5, help="Save prob maps & viz every N epochs (0 disables).")
+    p.add_argument("--no-resume", action="store_true", help="Do not auto-resume from existing checkpoint.")
+    p.add_argument("--exclude-ids", action="append", default=None,
+                   help="Scan IDs/filenames to exclude before splitting (repeatable/comma-separated; '' disables).")
+    p.add_argument("--splits-file", type=str, default=None, help="Override path to splits_v18.json.")
+    p.add_argument("--stage-local", action="store_true", help="Copy selected valid .pt files once to --stage-dir.")
+    p.add_argument("--stage-dir", type=str, default="/content/InputScans_Final", help="Local SSD staging target dir.")
+    p.add_argument("--calibrate-l4", action="store_true", help="15-epoch L4 calibration mode.")
+    p.add_argument("--early-stopping-patience", type=int, default=30, help="Patience epochs (0 disables).")
+    p.add_argument("--no-early-stopping", action="store_true", help="Disable early stopping.")
+    p.add_argument("--slow-epoch-threshold-min", type=float, default=0.0,
+                   help="Log A100 switch alert if epoch duration exceeds this many minutes (0 disables).")
+    p.add_argument("--exit-on-slow-epoch", action="store_true",
+                   help="Save checkpoint and exit cleanly (0) when slow-epoch threshold is exceeded.")
+    p.add_argument("--embed-analysis-every", type=int, default=6,
+                   help="Run save_embedding_analysis every N epochs (0 disables).")
+    p.add_argument("--run-embed-analysis-now", action="store_true",
+                   help="Force save_embedding_analysis on the first executed epoch.")
+    p.add_argument("--embed-max-voxels", type=int, default=4096,
+                   help="Max sampled voxels in save_embedding_analysis.")
+    p.add_argument("--max-consecutive-ooms", type=int, default=5,
+                   help="Fail-fast if this many consecutive OutOfMemoryError batches occur in an epoch.")
+    p.add_argument("--log-batch-interval", type=int, default=20,
+                   help="In non-TTY mode, print single-line batch progress every N batches.")
+    p.add_argument("--debug", action="store_true", help="Print resolved paths, device/runtime flags, diagnostics.")
+    p.add_argument("--alignment-check-only", action="store_true",
+                   help="Run run_alignment_self_check() and exit 0 without touching data/Drive.")
+    p.add_argument("--skip-alignment-check", action="store_true", help="Skip pre-training run_alignment_self_check().")
+    p.add_argument("--metrics-file", type=str, default=None, help="Override path to metrics_v18.jsonl.")
+    p.add_argument("--pid-file", type=str, default=None, help="Override path to brats_v18.pid.")
+    p.add_argument("--status-file", type=str, default=None, help="Override path to status_v18.json.")
+    p.add_argument("--experiment", action="store_true", help="Deprecated v13 experiment harness (prints warning & exits).")
+    return p
 
-    parser=argparse.ArgumentParser(add_help=False)
-    parser.add_argument('--experiment',action='store_true')
-    args,_=parser.parse_known_args()
-    if args.experiment: EXPERIMENT_MODE=True
+
+def parse_args(argv=None):
+    return build_arg_parser().parse_args(argv)
+
+
+def _apply_cli_config(args):
+    global DATA_DIR, PROB_MAP_SAVE_DIR, VIZ_SAVE_DIR, LOCAL_CKPT_PATH, DRIVE_CKPT_PATH, MODEL_SAVE_PATH
+    global SPLITS_PATH, METRICS_PATH, PID_PATH, STATUS_PATH, STAGE_DIR
+    global EPOCHS, BATCH_SIZE, ACCUM_STEPS, NUM_WORKERS, CACHE_SIZE_GB
+    global PATCHES_PER_SCAN_TRAIN, PATCHES_PER_SCAN_VAL
+    global HD95_EVAL_INTERVAL, HD95_SKIP_EP1, PROB_MAP_INTERVAL
+    global EARLY_STOPPING_PATIENCE, CALIBRATE_L4, SLOW_EPOCH_THRESHOLD_MIN, EXIT_ON_SLOW_EPOCH
+    global EMBED_ANALYSIS_EVERY, EMBED_RUN_NOW, EMBED_MAX_VOXELS
+    global MAX_CONSECUTIVE_OOMS, LOG_BATCH_INTERVAL, DEBUG_MODE, SKIP_ALIGNMENT_CHECK
+
+    DATA_DIR = args.data_dir
+    STAGE_DIR = args.stage_dir
+    CALIBRATE_L4 = bool(args.calibrate_l4)
+    EPOCHS = args.epochs if args.epochs is not None else (15 if CALIBRATE_L4 else 120)
+    BATCH_SIZE = args.batch_size
+    ACCUM_STEPS = args.accum_steps
+    NUM_WORKERS = args.num_workers
+    CACHE_SIZE_GB = args.cache_size_gb
+    PATCHES_PER_SCAN_TRAIN = args.patches_per_scan_train
+    PATCHES_PER_SCAN_VAL = args.patches_per_scan_val
+    HD95_EVAL_INTERVAL = args.hd95_interval
+    HD95_SKIP_EP1 = bool(args.skip_ep1_hd95)
+    PROB_MAP_INTERVAL = args.prob_map_interval
+    EARLY_STOPPING_PATIENCE = 0 if args.no_early_stopping else args.early_stopping_patience
+    SLOW_EPOCH_THRESHOLD_MIN = args.slow_epoch_threshold_min
+    EXIT_ON_SLOW_EPOCH = bool(args.exit_on_slow_epoch)
+    EMBED_ANALYSIS_EVERY = args.embed_analysis_every
+    EMBED_RUN_NOW = bool(args.run_embed_analysis_now)
+    EMBED_MAX_VOXELS = args.embed_max_voxels
+    MAX_CONSECUTIVE_OOMS = args.max_consecutive_ooms
+    LOG_BATCH_INTERVAL = args.log_batch_interval
+    DEBUG_MODE = bool(args.debug)
+    SKIP_ALIGNMENT_CHECK = bool(args.skip_alignment_check)
+
+    if args.output_dir:
+        out = args.output_dir
+        PROB_MAP_SAVE_DIR = os.path.join(out, "prob_maps_v18")
+        VIZ_SAVE_DIR = os.path.join(out, "viz_v18")
+        MODEL_SAVE_PATH = os.path.join(out, "best_brats_v18.pt")
+        DRIVE_CKPT_PATH = os.path.join(out, "resume_checkpoint_v18.pt")
+        local_dir = args.local_ckpt_dir if args.local_ckpt_dir else out
+        LOCAL_CKPT_PATH = os.path.join(local_dir, "resume_checkpoint_v18.pt")
+        SPLITS_PATH = args.splits_file or os.path.join(out, "splits_v18.json")
+        METRICS_PATH = args.metrics_file or os.path.join(out, "metrics_v18.jsonl")
+        PID_PATH = args.pid_file or os.path.join(out, "brats_v18.pid")
+        STATUS_PATH = args.status_file or os.path.join(out, "status_v18.json")
+    else:
+        PROB_MAP_SAVE_DIR = "/content/drive/MyDrive/prob_maps_v18"
+        VIZ_SAVE_DIR = "/content/drive/MyDrive/viz_v18"
+        MODEL_SAVE_PATH = "/content/drive/MyDrive/best_brats_v18.pt"
+        DRIVE_CKPT_PATH = "/content/drive/MyDrive/resume_checkpoint_v18.pt"
+        if args.local_ckpt_dir:
+            local_dir = args.local_ckpt_dir
+        elif os.path.isdir("/content") and os.access("/content", os.W_OK):
+            local_dir = "/content"
+        else:
+            local_dir = "/content/drive/MyDrive"
+        LOCAL_CKPT_PATH = os.path.join(local_dir, "resume_checkpoint_v18.pt")
+        SPLITS_PATH = args.splits_file or "/content/drive/MyDrive/splits_v18.json"
+        METRICS_PATH = args.metrics_file or "/content/drive/MyDrive/metrics_v18.jsonl"
+        PID_PATH = args.pid_file or "/content/drive/MyDrive/brats_v18.pid"
+        STATUS_PATH = args.status_file or "/content/drive/MyDrive/status_v18.json"
+
+
+def discover_scan_files(data_dir: str) -> list[str]:
+    """Locate preprocessed .pt files, following Drive shortcuts/symlinks and subfolders."""
+    if data_dir.startswith("/content/drive") and not os.path.ismount("/content/drive"):
+        print(
+            "ERROR: Google Drive is not mounted at /content/drive. "
+            "Run `colab drivemount -s <session>` in your terminal before launching.",
+            file=sys.stderr,
+        )
+    if not os.path.exists(data_dir):
+        print(f"ERROR: DATA_DIR does not exist: {data_dir}", file=sys.stderr)
+        return []
+
+    real_dir = os.path.realpath(data_dir)
+    files = sorted(glob.glob(os.path.join(real_dir, "*.pt")), key=os.path.basename)
+    if files:
+        return files
+
+    nested = []
+    for root, _dirs, fnames in os.walk(real_dir, followlinks=True):
+        for fn in fnames:
+            if fn.endswith(".pt"):
+                nested.append(os.path.join(root, fn))
+    if nested:
+        nested.sort(key=os.path.basename)
+        print(f"  [DISCOVER] Found {len(nested)} .pt files recursively under {real_dir}")
+        return nested
+
+    try:
+        entries = sorted(os.listdir(real_dir))[:15]
+    except Exception as e:
+        entries = [f"<unreadable: {e}>"]
+    print(f"  [DISCOVER] 0 .pt files in {real_dir}; sample entries={entries}", file=sys.stderr)
+    return []
+
+
+def verify_scan_encoding(sample_path: str) -> None:
+    """Verify preprocessed .pt matches 5-ch (t1c,t1n,t2f,t2w,grad_t1c) + {0..4} labels."""
+    raw = torch.load(sample_path, map_location="cpu", weights_only=False)
+    if not isinstance(raw, dict) or "image" not in raw or "label" not in raw:
+        raise ValueError(f"Expected dict with 'image' and 'label' in {sample_path}")
+    img = raw["image"]
+    lbl = raw["label"]
+    if img.ndim != 4 or img.shape[0] != IN_CHANNELS:
+        raise ValueError(
+            f"Expected image shape (5, D, H, W) [t1c, t1n, t2f, t2w, grad_t1c] in {sample_path}, "
+            f"got {tuple(img.shape)}"
+        )
+    if not torch.isfinite(img).all():
+        raise ValueError(f"Non-finite image values in {sample_path}")
+    if lbl.ndim != 3:
+        raise ValueError(f"Expected 3D label (D, H, W) in {sample_path}, got {tuple(lbl.shape)}")
+    lmin, lmax = int(lbl.min().item()), int(lbl.max().item())
+    if lmin < 0 or lmax >= NUM_CLASSES:
+        raise ValueError(f"Label values out of {{0..{NUM_CLASSES - 1}}} in {sample_path}: [{lmin}, {lmax}]")
+    ch4 = img[4].float()
+    ch4_min, ch4_max = float(ch4.min().item()), float(ch4.max().item())
+    if ch4_max <= ch4_min:
+        print(f"  [WARN] Channel 4 (grad_t1c) appears constant ({ch4_min:.4f}) in {os.path.basename(sample_path)}")
+    print(
+        f"  [ENCODING] {os.path.basename(sample_path)}: image={tuple(img.shape)} {img.dtype} "
+        f"(ch0..3=t1c,t1n,t2f,t2w; ch4=grad_t1c [{ch4_min:.2f},{ch4_max:.2f}]) | "
+        f"label={tuple(lbl.shape)} {lbl.dtype} range=[{lmin},{lmax}]"
+    )
+
+
+def main(argv=None):
+    global EPOCHS, PATCHES_PER_SCAN_TRAIN, PATCHES_PER_SCAN_VAL, CACHE_SIZE_GB
+    global INIT_FILTERS, STAGE1_EPOCHS, WARMUP_EPOCHS, AUX_WARMUP_EPOCHS
+
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(line_buffering=True)
+        except Exception:
+            pass
+
+    args = parse_args(argv)
+    if args.experiment:
+        print(
+            "WARNING: --experiment is deprecated and disabled in Bratsv18.py (legacy v13 harness).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    _apply_cli_config(args)
+
+    if args.alignment_check_only:
+        run_alignment_self_check()
+        return
+    if not SKIP_ALIGNMENT_CHECK:
+        run_alignment_self_check()
 
     if MINI_MODE:
         EPOCHS               = MINI_EPOCHS
@@ -2554,20 +3311,41 @@ def main():
         print(f"  [v16] CE_weights={CLS_CE_WEIGHTS}  WT_W={WT_LOSS_WEIGHT}  CLS_W={CLS_LOSS_WEIGHT}  "
               f"ET_LABEL={ET_LABEL}  TC_LABELS={TC_LABELS}")
 
-    all_files=sorted(glob.glob(os.path.join(DATA_DIR,"*.pt")))
-    if not all_files: print(f"ERROR: no .pt files in {DATA_DIR}"); return
-    if MINI_MODE:
-        sel=random.Random(42).sample(all_files,min(MINI_N_SCANS+MINI_N_VAL,len(all_files)))
-        print(f"  [MINI] {len(sel)} scans selected"); all_files=sel
-    train_f,val_f=train_test_split(all_files,test_size=0.15,random_state=42)
-    print(f"  Train={len(train_f)}  Val={len(val_f)}")
+    raw_files = discover_scan_files(DATA_DIR)
+    exclude_ids = parse_exclude_ids(args.exclude_ids)
+    exclude_set = set(exclude_ids)
+    excluded_found = [os.path.basename(p) for p in raw_files if os.path.basename(p) in exclude_set]
+    all_files = [p for p in raw_files if os.path.basename(p) not in exclude_set]
+    print(f"  [EXCLUDE] configured={exclude_ids} matched={len(excluded_found)} {excluded_found}")
 
-    if EXPERIMENT_MODE:
-        run_experiment(train_f,val_f)
-        print("\n  [DONE] Experiment complete.")
-        return
-    run_training(train_f,val_f,flags=None)
+    if not all_files:
+        print(f"ERROR: no valid .pt files in {DATA_DIR}", file=sys.stderr)
+        sys.exit(1)
+
+    if MINI_MODE:
+        sel = random.Random(42).sample(all_files, min(MINI_N_SCANS + MINI_N_VAL, len(all_files)))
+        print(f"  [MINI] {len(sel)} scans selected"); all_files = sel
+
+    train_f, val_f = load_or_create_splits(
+        all_files, SPLITS_PATH, exclude_ids=exclude_ids, max_scans=args.max_scans, test_size=0.15, seed=42
+    )
+    print(f"  Train={len(train_f)}  Val={len(val_f)}  (INIT_FILTERS={INIT_FILTERS}, BATCH_SIZE={BATCH_SIZE}, ACCUM_STEPS={ACCUM_STEPS})")
+
+    if args.stage_local:
+        n_train = len(train_f)
+        staged = stage_files_locally(train_f + val_f, STAGE_DIR)
+        train_f = staged[:n_train]
+        val_f = staged[n_train:]
+
+    verify_scan_encoding(train_f[0])
+
+    if DEBUG_MODE:
+        print(f"  [DEBUG] DEVICE={DEVICE}  DATA_DIR={DATA_DIR}  STAGE_DIR={STAGE_DIR}")
+        print(f"  [DEBUG] MODEL_SAVE_PATH={MODEL_SAVE_PATH}  LOCAL_CKPT={LOCAL_CKPT_PATH}  DRIVE_CKPT={DRIVE_CKPT_PATH}")
+        print(f"  [DEBUG] SPLITS={SPLITS_PATH}  METRICS={METRICS_PATH}  PID={PID_PATH}  STATUS={STATUS_PATH}")
+        print(f"  [DEBUG] EPOCHS={EPOCHS}  CALIBRATE_L4={CALIBRATE_L4}  HD95_INTERVAL={HD95_EVAL_INTERVAL}  SKIP_EP1_HD95={HD95_SKIP_EP1}")
+
+    run_training(train_f, val_f, flags=None, args=args)
 
 if __name__=='__main__':
-    run_alignment_self_check()
     main()

@@ -229,3 +229,53 @@ step needs a different approach next time.
 Evidence: `.claude/agent-memory/colab-runner/colab_drivemount_oauth.md` (full diagnosis,
 both attempts); `colab log -s v18` (timestamps); `colab sessions`/`ps aux` (confirmed clean
 teardown — no stray processes, no active session — after this session's cleanup).
+
+## D-008: Preprocessing pipeline is a deliberate custom augmentation of the official release, not a reproduction of it (2026-10-05)
+Status: accepted
+Context: user updated `docs/literature/collection-brats-peds-facts.md` with the official
+TCIA BraTS-PEDs page (updated 2025/12/19, 457 patients) and asked for the preprocessing
+pipeline to be reconciled against it, plus two real preprocessed samples
+(`BraTS-PED-00008-000.pt`, `BraTS-PED-00009-000.pt`) downloaded directly to local disk
+(sidestepping the Drive MCP's 10MB cap — these came from the user's own download, not
+through that connector). Loaded both with `torch.load` and inspected directly.
+Findings:
+- `image`: `float16`, `[5, D, H, W]` (D/H/W vary per patient — brain-bounding-box crop,
+  not a fixed grid). Channels 0-3 are `t1c, t1n, t2f, t2w` in that order (matches
+  `modalities` list, `PreprocessingScans.py:27`), range 0-255, integer-quantized —
+  this is 8-bit CLAHE output, not raw or Nyul-continuous intensities. Channel 4 is the
+  gradient magnitude of the enhanced t1c channel (`get_gradient_magnitude`, range
+  ~0-93, not quantized) — an engineered feature, not a 5th MRI modality. Channel order
+  matches `Bratsv18.py`'s own viz code (lines 1624-1625) — internally consistent.
+- `label`: `int64`, values confined to `{0,1,2,3,4}` across both samples — nothing
+  outside the official BG/ET/NET/CC/ED spec, consistent with (doesn't contradict) D-003.
+- The official release's documented preprocessing is "intensity normalization and
+  co-registration" only, on defaced-but-not-skull-stripped images.
+  `PreprocessingScans.py` does meaningfully more: resample/reorient to a dynamic median
+  spacing, N4 bias correction + anisotropic diffusion, Nyul histogram standardization,
+  **per-slice 2D CLAHE** (the step that collapses everything to 8-bit 0-255 and can
+  introduce slice-to-slice discontinuities in an otherwise-3D volume), a derived
+  gradient-magnitude channel, and a brain-bounding-box crop. The crop only tightens the
+  field of view — it does not zero out or remove skull/scalp voxels, so CLAUDE.md rule 1
+  (no skull-stripping) is intact.
+Options: (a) treat the custom pipeline as a bug/deviation to roll back toward the
+official minimal preprocessing; (b) treat it as a deliberate, documented augmentation
+and keep it, since it's not the no-skull-strip rule being violated — just a different
+intensity-processing choice than the bare released data.
+Decision: (b). Nothing inspected contradicts a non-negotiable rule or the D-003 label
+fix; CLAHE/gradient-channel is a legitimate modeling choice already baked into every
+`BratsvNN.py` version trained so far, consistently. Record it explicitly rather than
+leaving it as an implicit, undocumented assumption — this matters if a future
+experiment ever wants to compare against the raw released intensities directly (that
+would require a separate preprocessing variant, not reusing `InputScans_Final` as-is).
+Consequences: this project's `.pt` files are not a faithful reproduction of the TCIA
+release's own intensities — they're the release's images run through this project's own
+denoise/normalize/enhance/feature-engineer chain. Any apples-to-apples comparison against
+another group's BraTS-PEDs results needs this caveat. Separately surfaced (not yet
+resolved): no exclusion list exists for the 4 known-bad cases TCIA documents
+(`00024`/`00098`/`00281`/`00287`), and `data_root` in `PreprocessingScans.py` points at
+`BraTS-PEDs2024_Training`, not confirmed identical to the 2025/12/19 457-patient release —
+both logged as new items in `OPEN-QUESTIONS.md`, not decided here.
+Evidence: direct `torch.load()` inspection of `BraTS-PED-00008-000.pt` and
+`BraTS-PED-00009-000.pt` (this session); `PreprocessingScans.py` lines 26-27, 203-317;
+`docs/literature/collection-brats-peds-facts.md` (official TCIA page, user-updated);
+`Bratsv18.py` lines 1624-1625 (viz channel-order cross-check).
