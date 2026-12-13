@@ -1,5 +1,6 @@
 """src/infer.py on tiny fake scans with a random-init UNet3D (CPU)."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -154,3 +155,14 @@ def test_labels_only_records_corrupt_file(tmp_path):
     assert infer.main(args + ["--labels-only", "--split", "val"]) == 0
     audit = json.loads((tmp_path / "out" / "label_audit.json").read_text())
     assert "error" in audit["C"] and audit["A"]["voxels"] == [64, 1000, 0, 0]
+
+
+def test_resume_checkpoint_layout_loads(tmp_path, small_model):
+    # Bratsv18 resume checkpoints keep weights under model_state_dict (no best ckpt if floor never passed)
+    args = _make(tmp_path)
+    ckpt = Path(args[args.index("--ckpt") + 1])
+    ck = torch.load(ckpt, weights_only=False)
+    torch.save({"model_state_dict": ck["model"], "epoch": 11, "optimizer_state_dict": {}}, ckpt)
+    assert infer.main(args) == 0
+    meta = json.loads((tmp_path / "out" / "meta.json").read_text())
+    assert (meta["ckpt_epoch"], meta["n_ok"]) == (11, 2)

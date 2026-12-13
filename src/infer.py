@@ -100,7 +100,8 @@ def main(argv: "list[str] | None" = None) -> int:
     # own checkpoints only (weights_only=False runs pickle). CPU first: resume ckpts can be ~17 GB.
     ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
     model = B.UNet3D(f=B.INIT_FILTERS, use_sigmoid=B.USE_SIGMOID_HEADS, use_et_branch=B.USE_ET_BRANCH)
-    model.load_state_dict(ck.get("model", ck), strict=True)  # architecture drift aborts the run
+    sd = ck.get("model") or ck.get("model_state_dict") or ck  # best ckpt / resume ckpt / bare state_dict
+    model.load_state_dict(sd, strict=True)  # architecture drift aborts the run
     model.to(device).eval()
     ck_epoch, ck_score = ck.get("epoch"), ck.get("combined_score")
     del ck
