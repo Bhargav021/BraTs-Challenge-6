@@ -178,3 +178,22 @@ def test_scorecard_md_table_is_well_formed(tmp_path):
     rows = [l for l in md.splitlines() if l.startswith("|")]
     assert len({l.count("|") for l in rows}) == 1  # header, separator and rows share a column count
     assert set(rows[1].replace("|", "")) == {"-"}
+
+
+def test_interrupted_tmp_npz_is_ignored(tmp_path):
+    a = np.zeros(SHAPE, np.uint8)
+    a[cube((5, 5, 5), 5)] = 2
+    _write_case(tmp_path, "A", a, a)
+    (tmp_path / ".B.tmp.npz").write_bytes(b"half-written")
+    assert list(score_run(tmp_path)["cases"]) == ["A"]
+
+
+def test_spacing_default_and_incomplete_run_are_surfaced(tmp_path):
+    a = np.zeros(SHAPE, np.uint8)
+    a[cube((5, 5, 5), 5)] = 2
+    _write_case(tmp_path, "A", a, a)
+    (tmp_path / "meta.json").write_text(json.dumps({"n_total": 3, "n_ok": 1, "failed": []}))
+    sc = score_run(tmp_path)
+    assert sc["meta"]["n_spacing_default"] == 1 and sc["meta"]["incomplete"] is True
+    md = render_md(sc)
+    assert "spacing" in md and "INCOMPLETE" in md

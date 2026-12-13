@@ -170,3 +170,32 @@ def test_l12_ignores_warmup_epochs(tmp_path):
     (tmp_path / "train.log").write_text("")
     _rows(tmp_path, [{"epoch": 3, "wt_recall": 0.1}, {"epoch": 4, "wt_recall": 0.80}, {"epoch": 5, "wt_recall": 0.85}])
     assert "L12" not in _ids(diagnose(tmp_path))
+
+
+def test_missing_run_dir_fails_loudly(tmp_path):
+    with pytest.raises(SystemExit):
+        load_run(tmp_path / "typo")
+
+
+def test_absent_class_sentinel_is_not_dice(tmp_path):
+    # Bratsv18 writes -1.0 when a class is absent from val; that is not "never predicted"
+    (tmp_path / "train.log").write_text("")
+    _rows(tmp_path, [{"epoch": e, "c1_dice": -1.0, "c3_dice": 0.4, "floor_ok": True, "wt_recall": -1.0 if e == 5 else 0.8}
+                     for e in (4, 5, 6)])
+    got = _ids(diagnose(tmp_path))
+    assert not {"L03:ET", "L04", "L12"} & got, got
+
+
+def test_l15_zero_val_loss_does_not_crash(tmp_path):
+    (tmp_path / "train.log").write_text("")
+    _rows(tmp_path, [{"epoch": 4, "val_loss": 0.0, "seg_loss": 1.0}, {"epoch": 5, "val_loss": 1.0, "seg_loss": 0.9}])
+    assert "L15" not in _ids(diagnose(tmp_path))
+
+
+def test_s08_flags_different_case_sets(synth, tmp_path):
+    (tmp_path / "train.log").write_text("")
+    nogate = copy.deepcopy(synth)
+    nogate["cases"].pop(sorted(nogate["cases"])[0])
+    nogate["regions"]["WT"]["dice_mean"] += 0.05
+    f = next(x for x in diagnose(tmp_path, scorecard=synth, scorecard_nogate=nogate) if x["id"] == "S08:WT")
+    assert any("case sets differ" in e for e in f["evidence"])

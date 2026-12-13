@@ -122,7 +122,7 @@ def score_run(pred_dir: "str | Path", pred_key: str = "pred_post") -> dict:
     meta["n_failed"] = len(meta.get("failed", []))
     meta["pred_key"] = pred_key
     cases = {}
-    for f in sorted(pred_dir.glob("*.npz")):
+    for f in sorted(p for p in pred_dir.glob("*.npz") if not p.name.startswith(".")):  # skip infer tmp files
         z = np.load(f)
         c = score_case(z["gt"], z[pred_key], tuple(z["spacing"]))
         c["soft"] = {name: {cls: _clean(float(v)) for cls, v in zip(CLASSES, z[key])}
@@ -132,6 +132,9 @@ def score_run(pred_dir: "str | Path", pred_key: str = "pred_post") -> dict:
     if not cases:
         raise SystemExit(f"[evaluate] no *.npz in {pred_dir}: nothing to score")
     meta["n_scored"] = len(cases)
+    meta["n_spacing_default"] = sum(c["spacing_default"] for c in cases.values())
+    # a killed or stale infer run leaves fewer npz than the split has cases
+    meta["incomplete"] = meta.get("n_total") is not None and len(cases) + meta["n_failed"] != meta["n_total"]
     regions = {}
     for r in REGIONS:
         per = {cid: c[r] for cid, c in cases.items()}
@@ -173,6 +176,10 @@ def render_md(sc: dict) -> str:
     lines = ["# Scorecard", "",
              f"ckpt: `{m.get('ckpt', '?')}` (epoch {m.get('ckpt_epoch', '?')}) · pred: `{m['pred_key']}` · "
              f"gate: {m.get('gate', '?')} · tta: {m.get('tta', '?')} · scored {m['n_scored']} · failed {m['n_failed']}",
+             *([f"**INCOMPLETE:** scored {m['n_scored']} + failed {m['n_failed']} != {m['n_total']} cases in split"]
+               if m.get("incomplete") else []),
+             *([f"spacing: {m['n_spacing_default']}/{m['n_scored']} cases had no spacing in the .pt; assumed 1 mm isotropic"]
+               if m.get("n_spacing_default") else []),
              "", "| Region | Dice mean | Dice mean (GT present) | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty"
              " | empty-GT FP | TP | FN | FP | tiny GT | small det |",
              "|" + "---|" * 15]

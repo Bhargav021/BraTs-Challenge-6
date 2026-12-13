@@ -80,6 +80,8 @@ def _first_epoch(lines: list) -> int:
 
 def load_run(run_dir: "str | Path") -> dict:
     run_dir = Path(run_dir)
+    if not run_dir.is_dir():
+        raise SystemExit(f"[diagnose] run dir not found: {run_dir}")
     rows, warnings = {}, []
     for f in sorted(run_dir.glob("metrics*.jsonl")):
         for i, line in enumerate(f.read_text().splitlines(), 1):
@@ -158,7 +160,7 @@ def l02_code_mismatch(c: dict) -> list:
 def l03_class_never_predicted(c: dict) -> list:
     rows, out = c["run"]["rows"], []
     for k, name in CLS_KEYS.items():
-        vals = [r[f"{k}_dice"] for r in rows if f"{k}_dice" in r]
+        vals = [r[f"{k}_dice"] for r in rows if r.get(f"{k}_dice", -1) >= -0.5]  # -1 = class absent from val
         if vals and max(vals) < 1e-3:
             out.append(F(f"L03:{name}", "LOSS", "high", f"{name} never predicted in any epoch",
                          [f"max {k}_dice over {len(vals)} epochs = {max(vals):.2e}"],
@@ -170,7 +172,7 @@ def l03_class_never_predicted(c: dict) -> list:
 
 def l04_floor_fooled(c: dict) -> list:
     bad = [r["epoch"] for r in c["run"]["rows"]
-           if r.get("floor_ok") and min(r.get("c1_dice", 1), r.get("c3_dice", 1)) < 1e-3]
+           if r.get("floor_ok") and min(v if v >= -0.5 else 1 for v in (r.get("c1_dice", 1), r.get("c3_dice", 1))) < 1e-3]
     if bad:
         return [F("L04", "EVAL", "high", "Checkpoint floor gate passes with ~zero rare-class Dice",
                   [f"floor_ok=true with c1/c3 Dice < 1e-3 at epochs {bad}"], ["floor_ok", "MIN_C1_DICE_TO_SAVE"],
@@ -240,7 +242,7 @@ def l11_dead_aux(c: dict) -> list:
 
 
 def l12_wt_recall_swing(c: dict) -> list:
-    v = [r["wt_recall"] for r in c["run"]["rows"] if r["epoch"] > WARMUP and "wt_recall" in r]
+    v = [r["wt_recall"] for r in c["run"]["rows"] if r["epoch"] > WARMUP and r.get("wt_recall", -1) >= -0.5]
     if len(v) >= 2 and max(v) - min(v) > 0.15:
         return [F("L12", "ARCH", "med", "WT recall swings between epochs",
                   [f"post-warmup wt_recall range {min(v):.3f}-{max(v):.3f}"], ["logits_to_probs", "postprocess"],
@@ -273,7 +275,7 @@ def l15_val_divergence(c: dict) -> list:
     rows = c["run"]["rows"]
     ev = [f"ep{b['epoch']}: val_loss +{b['val_loss'] / a['val_loss'] - 1:.1%} while seg_loss fell"
           for a, b in zip(rows, rows[1:]) if b["epoch"] > WARMUP
-          and all(k in r for r in (a, b) for k in ("val_loss", "seg_loss"))
+          and all(k in r for r in (a, b) for k in ("val_loss", "seg_loss")) and a["val_loss"] > 0
           and b["val_loss"] > 1.05 * a["val_loss"] and b["seg_loss"] < a["seg_loss"]]
     if ev:
         return [F("L15", "OPTIM", "low", "Validation loss rose while training loss fell", ev,
@@ -371,8 +373,10 @@ def s07_soft_signal(c: dict) -> list:
 def s08_gating_cost(c: dict) -> list:
     if not (c["sc"] and c["nogate"]):
         return []
+    g, u = set(c["sc"].get("cases", {})), set(c["nogate"].get("cases", {}))
+    note = [] if g == u else [f"case sets differ (gated {len(g)}, ungated {len(u)}): compare failed lists before trusting"]
     return [F(f"S08:{r}", "ARCH", "high", f"WT gating costs {r} Dice",
-              [f"{r} dice_mean ungated {c['nogate']['regions'][r]['dice_mean']:.3f} vs gated {v['dice_mean']:.3f}"],
+              [f"{r} dice_mean ungated {c['nogate']['regions'][r]['dice_mean']:.3f} vs gated {v['dice_mean']:.3f}", *note],
               ["logits_to_probs", "WT_CONDITIONAL_GATING"], "Fix the gated background formula (bg = cls_bg or gate fg only).")
             for r, v in _regions(c) if r in c["nogate"]["regions"]
             and c["nogate"]["regions"][r]["dice_mean"] - v["dice_mean"] > 0.02]

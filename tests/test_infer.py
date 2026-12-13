@@ -61,6 +61,7 @@ def test_writes_npz_and_meta(tmp_path, small_model):
     meta = json.loads((out / "meta.json").read_text())
     assert (meta["ckpt_epoch"], meta["ckpt_combined_score"], meta["n_ok"]) == (3, 0.1, 2)
     assert (meta["gate"], meta["tta"], meta["failed"]) == ("wt", False, [])
+    assert meta["n_total"] == 2
 
 
 def test_failed_case_recorded(tmp_path, small_model):

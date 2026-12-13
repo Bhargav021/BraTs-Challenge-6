@@ -18,16 +18,21 @@ uv venv -p 3.12 .venv-eval
 uv pip install --python .venv-eval numpy scipy pytest scikit-learn tqdm
 uv pip install --python .venv-eval torch --index-url https://download.pytorch.org/whl/cpu
 ```
-`PY=.venv-eval/bin/python`.
+Shell variables do not survive between Bash calls. Start **every** command below with
+this line (fill in the two values once):
+```bash
+RUN=<run_dir>; DATA=<data_root>; OUT=experiments/$(basename $RUN)/eval; PY=.venv-eval/bin/python; LOGS=$RUN
+```
 
 ## 1. Ingest
 
-- `RUN=<run_dir>`, `RUN_ID=$(basename $RUN)`, `OUT=experiments/$RUN_ID/eval`.
 - Require: `$RUN/best_*.pt`, `$RUN/splits_*.json`, `$RUN/metrics*.jsonl`, `$RUN/train*.log`.
   A missing jsonl or log is not fatal (diagnose still reports), a missing checkpoint or
   splits file is: stop and say which.
-- If a Colab session for this run is alive, pull the definitive log first
-  (check-run pattern, `colab download`) into `$RUN`'s local copy — not into the Drive run dir.
+- If a Colab session for this run is alive, pull the definitive log first (check-run
+  pattern, `colab download`). Never write into `$RUN`: copy `$RUN/metrics*.jsonl`,
+  `$RUN/train*.log` and `$RUN/status*.json` into `$OUT/run/`, put the pulled log there
+  too, and use `LOGS=$OUT/run` in the prefix line from then on.
 - Data: `configs/paths.yaml` → `local.data_root` (CPU) or `colab.data_root` (cuda).
 
 ## 2. Timing probe
@@ -47,6 +52,8 @@ $PY -m src.infer --ckpt ... --splits ... --data-dir $DATA --out-dir $OUT/preds
 $PY -m src.infer --ckpt ... --splits ... --data-dir $DATA --out-dir $OUT/preds_nogate --no-gate
 ```
 Exit code 1 means every case failed: stop and quote the `failed` errors from meta.json.
+If a run is killed, rerun the same command: it overwrites per case. The scorecard marks
+a dir with fewer cases than the split as INCOMPLETE.
 
 ## 4. Label audit (all cases, no model)
 
@@ -65,7 +72,7 @@ cp $OUT/preds/meta.json $OUT/meta.json
 ## 6. Diagnose
 
 ```bash
-$PY -m src.diagnose --run-dir $RUN --out-dir $OUT \
+$PY -m src.diagnose --run-dir $LOGS --out-dir $OUT \
     --scorecard $OUT/scorecard.json --scorecard-nogate $OUT/nogate/scorecard.json
 ```
 

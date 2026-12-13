@@ -107,7 +107,7 @@ def main(argv: "list[str] | None" = None) -> int:
     meta = {"ckpt": str(a.ckpt), "ckpt_epoch": ck_epoch, "ckpt_combined_score": ck_score,
             "git_sha": _git_sha(), "script_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
             "gate": "none" if a.no_gate else "wt", "tta": False, "device": a.device, "split": a.split,
-            "n_ok": 0, "failed": [], "sec_per_case": None}
+            "n_total": len(ids), "n_ok": 0, "failed": [], "sec_per_case": None}
     gate_before = B.WT_CONDITIONAL_GATING
     B.WT_CONDITIONAL_GATING = not a.no_gate
     secs = []
