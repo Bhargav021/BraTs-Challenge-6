@@ -11,6 +11,7 @@ soft_mean_in_gt[4], soft_max[4]}; plus O/meta.json. Failed cases are recorded, n
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -47,19 +48,19 @@ def _label_audit(lab: np.ndarray) -> dict:
 
 
 def _predict_case(model, raw: dict, device) -> dict:
-    spacing_raw = raw.get("spacing", raw.get("voxel_spacing"))
-    spacing = B._extract_spacing(raw)
-    img = B.nnunet_normalization(raw["image"].float())  # (C, D, H, W)
-    gt = raw["label"].long().numpy()                     # (D, H, W)
-    pm = B.sliding_window_inference(model, img, patch_size=B.PATCH_SIZE, overlap=0.5,
+    spacing = B._extract_spacing(raw)  # returns the DEFAULT_VOXEL_SPACING object itself on fallback
+    img = B.nnunet_normalization(raw.pop("image").float())  # (C, D, H, W)
+    gt = raw.pop("label").numpy().astype(np.uint8)          # (D, H, W); labels are 0..4
+    pm = B.sliding_window_inference(model, img, patch_size=B.PATCH_SIZE, overlap=B.HD95_SLIDING_OVERLAP,
                                     device=device, use_tta=False)  # (5, D, H, W) probs
+    del img
     post, _ = B.postprocess(pm.unsqueeze(0), already_probs=True)
     p = pm.numpy()
     soft_mean = [float(p[c][gt == c].mean()) if (gt == c).any() else np.nan for c in range(1, 5)]
     return {
         "pred_raw": p.argmax(0).astype(np.uint8), "pred_post": post[0].numpy().astype(np.uint8),
-        "gt": gt.astype(np.uint8), "spacing": np.asarray(spacing, np.float32),
-        "spacing_default": np.bool_(spacing_raw is None),
+        "gt": gt, "spacing": np.asarray(spacing, np.float32),
+        "spacing_default": np.bool_(spacing is B.DEFAULT_VOXEL_SPACING),
         "soft_mean_in_gt": np.asarray(soft_mean, np.float32),
         "soft_max": np.asarray([p[c].max() for c in range(1, 5)], np.float32),
     }
@@ -86,17 +87,24 @@ def main(argv: "list[str] | None" = None) -> int:
     if a.labels_only:
         audit = {}
         for i, f in enumerate(ids, 1):
-            audit[Path(f).stem] = _label_audit(torch.load(data / f, map_location="cpu", weights_only=False)["label"].numpy())
-            print(f"[labels] {i}/{len(ids)} {f}", flush=True)
+            try:
+                audit[Path(f).stem] = _label_audit(torch.load(data / f, map_location="cpu", weights_only=False)["label"].numpy())
+                print(f"[labels] {i}/{len(ids)} {f}", flush=True)
+            except Exception as e:  # recorded in label_audit.json, never dropped
+                audit[Path(f).stem] = {"error": f"{type(e).__name__}: {e}"}
+                print(f"[labels] {i}/{len(ids)} {f} FAILED {type(e).__name__}: {e}", flush=True)
         (out / "label_audit.json").write_text(json.dumps(audit))
         return 0
 
     device = torch.device(a.device)
-    ck = torch.load(a.ckpt, map_location=device, weights_only=False)
+    # own checkpoints only (weights_only=False runs pickle). CPU first: resume ckpts can be ~17 GB.
+    ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
     model = B.UNet3D(f=B.INIT_FILTERS, use_sigmoid=B.USE_SIGMOID_HEADS, use_et_branch=B.USE_ET_BRANCH)
-    model.load_state_dict(ck.get("model", ck) if isinstance(ck, dict) else ck, strict=True)  # drift aborts
+    model.load_state_dict(ck.get("model", ck), strict=True)  # architecture drift aborts the run
     model.to(device).eval()
-    meta = {"ckpt": str(a.ckpt), "ckpt_epoch": ck.get("epoch"), "ckpt_combined_score": ck.get("combined_score"),
+    ck_epoch, ck_score = ck.get("epoch"), ck.get("combined_score")
+    del ck
+    meta = {"ckpt": str(a.ckpt), "ckpt_epoch": ck_epoch, "ckpt_combined_score": ck_score,
             "git_sha": _git_sha(), "script_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
             "gate": "none" if a.no_gate else "wt", "tta": False, "device": a.device, "split": a.split,
             "n_ok": 0, "failed": [], "sec_per_case": None}
@@ -106,22 +114,27 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         for i, f in enumerate(ids, 1):
             t0 = time.perf_counter()
+            dst, tmp = out / f"{Path(f).stem}.npz", out / f".{Path(f).stem}.tmp.npz"
             try:
                 raw = torch.load(data / f, map_location="cpu", weights_only=False)
                 with torch.no_grad():
-                    np.savez_compressed(out / f"{Path(f).stem}.npz", **_predict_case(model, raw, device))
+                    np.savez_compressed(tmp, **_predict_case(model, raw, device))
+                os.replace(tmp, dst)  # never leave a truncated npz for the scorer to glob
                 meta["n_ok"] += 1
                 secs.append(time.perf_counter() - t0)
                 print(f"[infer] {i}/{len(ids)} {Path(f).stem} {secs[-1]:.1f}s", flush=True)
             except Exception as e:  # recorded in meta.json, surfaced as n_failed by the scorer
                 meta["failed"].append({"id": Path(f).stem, "error": f"{type(e).__name__}: {e}"})
                 print(f"[infer] {i}/{len(ids)} {Path(f).stem} FAILED {type(e).__name__}: {e}", flush=True)
+                tmp.unlink(missing_ok=True)
+                dst.unlink(missing_ok=True)  # stale npz from an earlier run must not be scored
+            meta["sec_per_case"] = float(np.mean(secs)) if secs else None
+            (out / "meta.json").write_text(json.dumps(meta, indent=1, default=float))  # survives a kill mid-run
     finally:
         B.WT_CONDITIONAL_GATING = gate_before
-    meta["sec_per_case"] = float(np.mean(secs)) if secs else None
-    (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    (out / "meta.json").write_text(json.dumps(meta, indent=1, default=float))
     print(f"[infer] ok={meta['n_ok']} failed={len(meta['failed'])} sec/case={meta['sec_per_case']}", flush=True)
-    return 0
+    return 0 if meta["n_ok"] or not ids else 1  # every case failing = systemic problem
 
 
 if __name__ == "__main__":

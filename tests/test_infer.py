@@ -78,8 +78,10 @@ def test_no_gate_flag_sets_global(tmp_path, small_model, monkeypatch):
         return orig(*a, **k)
 
     monkeypatch.setattr(B, "sliding_window_inference", spy)
-    assert infer.main(_make(tmp_path) + ["--no-gate"]) == 0
-    assert seen == [False, False]
+    args = _make(tmp_path)
+    assert infer.main(args) == 0
+    assert infer.main(args + ["--no-gate"]) == 0
+    assert seen == [True, True, False, False]
     assert B.WT_CONDITIONAL_GATING is True  # restored for in-process callers
     assert json.loads((tmp_path / "out" / "meta.json").read_text())["gate"] == "none"
 
@@ -101,3 +103,53 @@ def test_missing_ckpt_without_labels_only_errors(tmp_path):
     del args[i:i + 2]
     with pytest.raises(SystemExit):
         infer.main(args)
+
+
+def test_predictions_follow_prob_map(tmp_path, small_model, monkeypatch):
+    lab = _label()
+    pm = torch.zeros(5, *SHAPE)
+    pm[0] = 1.0
+    pm[0][lab == 2], pm[2][lab == 2] = 0.1, 0.9    # NET cube predicted NET at 0.9
+    pm[0][lab == 1], pm[3][lab == 1] = 0.6, 0.4    # ET cube: CC at 0.4 loses to bg
+    monkeypatch.setattr(B, "sliding_window_inference", lambda *a, **k: pm.clone())
+    assert infer.main(_make(tmp_path)) == 0
+    a = np.load(tmp_path / "out" / "A.npz")
+    want = np.where(lab.numpy() == 2, 2, 0)
+    assert np.array_equal(a["pred_raw"], want) and np.array_equal(a["pred_post"], want)
+    assert a["soft_mean_in_gt"][:2] == pytest.approx([0.0, 0.9])
+    assert a["soft_max"] == pytest.approx([0.0, 0.9, 0.4, 0.0])
+
+
+def test_invalid_spacing_flagged_default(tmp_path, small_model):
+    args = _make(tmp_path)
+    data = tmp_path / "data"
+    d = torch.load(data / "A.pt", weights_only=False)
+    d["spacing"] = torch.tensor([0.0, 1.0, 1.0])  # invalid -> falls back to (1,1,1)
+    torch.save(d, data / "A.pt")
+    assert infer.main(args) == 0
+    a = np.load(tmp_path / "out" / "A.npz")
+    assert bool(a["spacing_default"]) is True and a["spacing"].tolist() == [1.0, 1.0, 1.0]
+
+
+def test_all_cases_failing_returns_nonzero(tmp_path, small_model):
+    args = _make(tmp_path, val_ids=("C.pt",), corrupt=("C.pt",))
+    assert infer.main(args) == 1
+    assert json.loads((tmp_path / "out" / "meta.json").read_text())["n_ok"] == 0
+
+
+def test_failed_case_removes_stale_npz(tmp_path, small_model):
+    args = _make(tmp_path, val_ids=("A.pt", "C.pt"), corrupt=("C.pt",))
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "C.npz").write_bytes(b"stale from an earlier run")
+    infer.main(args)
+    assert not (out / "C.npz").exists()
+
+
+def test_labels_only_records_corrupt_file(tmp_path):
+    args = _make(tmp_path, val_ids=("A.pt", "C.pt"), corrupt=("C.pt",))
+    i = args.index("--ckpt")
+    del args[i:i + 2]
+    assert infer.main(args + ["--labels-only", "--split", "val"]) == 0
+    audit = json.loads((tmp_path / "out" / "label_audit.json").read_text())
+    assert "error" in audit["C"] and audit["A"]["voxels"] == [64, 1000, 0, 0]
