@@ -1,0 +1,17 @@
+{
+ "meta": {"ckpt": "synth.pt", "ckpt_epoch": 8, "pred_key": "pred_post", "gate": "wt", "tta": false, "n_scored": 3, "n_failed": 0, "failed": []},
+ "conventions": {"source": "synthetic fixture"},
+ "regions": {
+  "ET":  {"dice_mean": 0.60, "dice_mean_present": 0.0, "dice_median": 1.0, "nsd_mean": 0.60, "nsd_median": 1.0, "hd95_mean": 150.0, "n_cases": 3, "n_gt_present": 2, "n_both_empty": 1, "n_empty_gt_fp": 0, "n_tp": 0, "n_fn": 5, "n_fp": 0, "n_gt_lesions": 5, "n_gt_tiny": 0, "small_detect_rate": 0.0, "worst5": ["A", "B", "C"]},
+  "NET": {"dice_mean": 0.70, "dice_mean_present": 0.70, "dice_median": 0.70, "nsd_mean": 0.65, "nsd_median": 0.65, "hd95_mean": 6.0, "n_cases": 3, "n_gt_present": 3, "n_both_empty": 0, "n_empty_gt_fp": 0, "n_tp": 3, "n_fn": 0, "n_fp": 1, "n_gt_lesions": 3, "n_gt_tiny": 0, "small_detect_rate": null, "worst5": ["C", "B", "A"]},
+  "CC":  {"dice_mean": 1.0, "dice_mean_present": null, "dice_median": 1.0, "nsd_mean": 1.0, "nsd_median": 1.0, "hd95_mean": 0.0, "n_cases": 3, "n_gt_present": 0, "n_both_empty": 3, "n_empty_gt_fp": 0, "n_tp": 0, "n_fn": 0, "n_fp": 0, "n_gt_lesions": 0, "n_gt_tiny": 0, "small_detect_rate": null, "worst5": ["A", "B", "C"]},
+  "ED":  {"dice_mean": 0.67, "dice_mean_present": 1.0, "dice_median": 1.0, "nsd_mean": 0.67, "nsd_median": 1.0, "hd95_mean": 124.7, "n_cases": 3, "n_gt_present": 1, "n_both_empty": 1, "n_empty_gt_fp": 1, "n_tp": 1, "n_fn": 0, "n_fp": 1, "n_gt_lesions": 1, "n_gt_tiny": 4, "small_detect_rate": 1.0, "worst5": ["B", "A", "C"]},
+  "TC":  {"dice_mean": 0.75, "dice_mean_present": 0.75, "dice_median": 0.75, "nsd_mean": 0.70, "nsd_median": 0.70, "hd95_mean": 8.0, "n_cases": 3, "n_gt_present": 3, "n_both_empty": 0, "n_empty_gt_fp": 0, "n_tp": 3, "n_fn": 1, "n_fp": 1, "n_gt_lesions": 4, "n_gt_tiny": 0, "small_detect_rate": 0.5, "worst5": ["C", "A", "B"]},
+  "WT":  {"dice_mean": 0.80, "dice_mean_present": 0.80, "dice_median": 0.80, "nsd_mean": 0.60, "nsd_median": 0.60, "hd95_mean": 9.0, "n_cases": 3, "n_gt_present": 3, "n_both_empty": 0, "n_empty_gt_fp": 0, "n_tp": 3, "n_fn": 2, "n_fp": 9, "n_gt_lesions": 5, "n_gt_tiny": 0, "small_detect_rate": 0.6, "worst5": ["B", "C", "A"]}
+ },
+ "cases": {
+  "A": {"soft": {"mean_in_gt": {"ET": 0.05, "NET": 0.6, "CC": null, "ED": 0.3}, "max": {"ET": 0.15, "NET": 0.9, "CC": 0.1, "ED": 0.4}}},
+  "B": {"soft": {"mean_in_gt": {"ET": 0.09, "NET": 0.7, "CC": null, "ED": null}, "max": {"ET": 0.18, "NET": 0.95, "CC": 0.1, "ED": 0.2}}},
+  "C": {"soft": {"mean_in_gt": {"ET": null, "NET": 0.65, "CC": null, "ED": null}, "max": {"ET": 0.1, "NET": 0.9, "CC": 0.1, "ED": 0.1}}}
+ }
+}

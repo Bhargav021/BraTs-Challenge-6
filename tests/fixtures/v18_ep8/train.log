@@ -1,0 +1,94 @@
+  [ALIGN-CHECK v18] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | loss finite | gradient flow | postprocess yields {0..4} | metrics work | combined_score reads c3 not ET-alias
+  [EXCLUDE] configured=['BraTS-PED-00024-000.pt', 'BraTS-PED-00098-000.pt'] matched=2 ['BraTS-PED-00024-000.pt', 'BraTS-PED-00098-000.pt']
+  [SPLITS] Created locked split /content/drive/MyDrive/brats_runs/v18_l4_calib_r1/splits_v18.json (train=219, val=39)
+  Train=219  Val=39  (INIT_FILTERS=24, BATCH_SIZE=2, ACCUM_STEPS=3)
+  [STAGE-LOCAL] dir=/content/InputScans_Final copied=258 skipped=0 total=258 size=37.18GB elapsed=1274.1s
+  [ENCODING] BraTS-PED-00030-000.pt: image=(5, 240, 240, 155) torch.float16 (ch0..3=t1c,t1n,t2f,t2w; ch4=grad_t1c [0.00,91.38]) | label=(240, 240, 155) torch.int64 range=[0,4]
+  [DEBUG] DEVICE=cuda  DATA_DIR=/content/drive/MyDrive/InputScans_Final  STAGE_DIR=/content/InputScans_Final
+  [DEBUG] MODEL_SAVE_PATH=/content/drive/MyDrive/brats_runs/v18_l4_calib_r1/best_brats_v18.pt  LOCAL_CKPT=/content/resume_checkpoint_v18.pt  DRIVE_CKPT=/content/drive/MyDrive/brats_runs/v18_l4_calib_r1/resume_checkpoint_v18.pt
+  [DEBUG] SPLITS=/content/drive/MyDrive/brats_runs/v18_l4_calib_r1/splits_v18.json  METRICS=/content/drive/MyDrive/brats_runs/v18_l4_calib_r1/metrics_v18.jsonl  PID=/content/drive/MyDrive/brats_runs/v18_l4_calib_r1/brats_v18.pid  STATUS=/content/drive/MyDrive/brats_runs/v18_l4_calib_r1/status_v18.json
+  [DEBUG] EPOCHS=15  CALIBRATE_L4=True  HD95_INTERVAL=5  SKIP_EP1_HD95=True
+
+  Flags: sigmoid=True  et_branch=False  consistency=False  curriculum=False
+  v13 hyperparams: GRAD_CLIP=1.0  STAGE1_C3_MUL=1.0  ET_CURR_START=1  FOCAL_GAMMA=2.0  STAGE1_EPOCHS=8  WARMUP=3
+  [Train Dataset]
+  [CacheRAM] capped 100.0→35.3 GB (70% of 50.4 GB free)
+Dataset: 219 scans, 876 patches
+  Sampling — FG_oversample=67%  rare_boost=on  (rare_targets per-patch chosen from ET=1/NET=2/CC=3 when present)
+  [Val Dataset]
+Dataset: 39 scans, 78 patches
+  Sampling — FG_oversample=67%  rare_boost=on  (rare_targets per-patch chosen from ET=1/NET=2/CC=3 when present)
+  DataLoader workers=1 persistent=True prefetch=2 ✓
+  DataLoader workers=1 persistent=True prefetch=2 ✓
+
+  Train=438 batches  Val=39 batches
+  Params: 9.53M
+
+  Start ep=1→15  │  v18 DUAL-HEAD CASCADED (memory/throughput fix)  │  CombScore=0.2·WT+0.2·TC+0.2·c3(CC)+0.15·c1(ET)+0.10·c2(NET)+0.15·c4(ED)
+  BATCH_SIZE=2  ACCUM_STEPS=3  (effective batch=6) — reverted from v17's 7/7 after 126/126 batches OOM'd in the v17 Colab run (see V18-1)
+  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement
+  Floor: WT_recall≥0.6  AND  c1/c2/c3 Dice>0 when present  │  ET_LABEL=1  NET_LABEL=2  CC_LABEL=3  ED_LABEL=4  TC_LABELS=(1, 2, 3)
+  CE class weights: [0.1, 2.0, 1.0, 5.0, 2.0]  │  WT_W=0.5  CLS_W=1.0
+[train] ep=1/15 batch=1/438 loss=3.5817 gn=0.00 ema=2.00 elapsed=41.1s
+[train] ep=1/15 batch=20/438 loss=3.2669 gn=2.73 ema=2.08 elapsed=257.7s
+[train] ep=1/15 batch=40/438 loss=3.0828 gn=2.38 ema=2.18 elapsed=479.4s
+[train] ep=1/15 batch=60/438 loss=2.9853 gn=2.84 ema=2.29 elapsed=659.5s
+[train] ep=1/15 batch=80/438 loss=2.8659 gn=2.94 ema=2.36 elapsed=799.9s
+[train] ep=1/15 batch=100/438 loss=2.8247 gn=2.86 ema=2.42 elapsed=932.3s
+[train] ep=1/15 batch=120/438 loss=2.6963 gn=2.52 ema=2.42 elapsed=1013.5s
+[train] ep=1/15 batch=140/438 loss=2.9765 gn=2.55 ema=2.47 elapsed=1104.2s
+[train] ep=1/15 batch=160/438 loss=2.8840 gn=2.84 ema=2.54 elapsed=1176.6s
+[train] ep=1/15 batch=180/438 loss=2.5849 gn=2.33 ema=2.48 elapsed=1248.6s
+[train] ep=1/15 batch=200/438 loss=2.4289 gn=2.63 ema=2.48 elapsed=1304.9s
+[train] ep=1/15 batch=220/438 loss=2.3804 gn=2.58 ema=2.48 elapsed=1352.4s
+[train] ep=1/15 batch=240/438 loss=2.8692 gn=1.96 ema=2.45 elapsed=1416.2s
+[train] ep=1/15 batch=260/438 loss=2.2393 gn=2.01 ema=2.39 elapsed=1462.7s
+[train] ep=1/15 batch=280/438 loss=2.6720 gn=1.93 ema=2.34 elapsed=1498.6s
+[train] ep=1/15 batch=300/438 loss=2.2575 gn=4.14 ema=2.36 elapsed=1524.9s
+[train] ep=1/15 batch=320/438 loss=2.1411 gn=1.79 ema=2.28 elapsed=1554.6s
+[train] ep=1/15 batch=340/438 loss=2.1511 gn=1.81 ema=2.21 elapsed=1580.4s
+[train] ep=1/15 batch=360/438 loss=2.1522 gn=1.95 ema=2.14 elapsed=1601.1s
+[train] ep=1/15 batch=380/438 loss=2.3063 gn=2.13 ema=2.12 elapsed=1621.9s
+[train] ep=1/15 batch=400/438 loss=2.6761 gn=1.76 ema=2.14 elapsed=1642.7s
+[train] ep=1/15 batch=420/438 loss=2.7538 gn=1.46 ema=2.18 elapsed=1663.6s
+[train] ep=1/15 batch=438/438 loss=2.3218 gn=1.53 ema=2.07 elapsed=1682.3s
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   1  │  SegLoss=2.6127  │  LR=0.0006667  │  GradNorm(mean)=2.329  GN_EMA=2.070  │  AuxScale=0.00
+  Aux meta=0.0000  SupCon=0.0000  topo=0.00000  struct_et=0.00000  frag_et=0.00000  ent=0.0000  BankDiv=0.000
+  ETBranch=  N/A (ablated/off)  Consist=  N/A (ablated/off)  ETdis=  N/A (ablated/off)
+  HNM: neg=2  c1=30  c3=8  c4=14
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.5438  Recall=0.8185  Prec=0.4509   
+    TC    Dice=0.5273  Recall=0.8194  Prec=0.4221
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000   
+    c2/NET   Dice=0.4655  Rec=0.8076
+    c3/CC    Dice=0.0000  Rec=0.0000  Brier=0.0041  ECE=0.0301
+    c4/ED    Dice=0.0000  Rec=0.0000  Brier=0.0048  ECE=0.0379
+    c4-Confidence H=1.4915  unc_frac=0.996
+    FP/case=1.36  LesionRec=0.770  NSD=0.448
+    SizeDice small=0.204  med=0.119  large=0.836
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.5438  Recall=0.8185  Prec=0.4510   
+    TC    Dice=0.5273  Rec=0.8194  Prec=0.4221
+    c1/ET=0.0000  c2/NET=0.4655  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.2608  Floor=✓  FP/case=0.97  LesionRec=0.770  NSD=0.448
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=1] train hits=663 misses=216 evictions=0 entries=219 size=18.644GB | val hits=44 misses=38 evictions=0
+[EPOCH-SUMMARY] ep=1/15 elapsed=1924.8s seg_loss=2.6127 val_loss=2.3048 val_dice=0.2373 wt=0.5438 c1=0.0000 c2=0.4655 c3=0.0000 c4=0.0000 score=0.2608 lr=0.000667
+  New best WT prec: 0.4510
+  ✓ Best Score=0.2608  WT_rec=0.8185  c1=0.0000  c3/ET=0.0000
+
+  [EMBED] ep1  cosine(mean embeddings, decoder d1):
+      BG            +1.000  +0.450  +0.000
+      ET(=1)        +0.450  +1.000  +0.000
+      CC(=3)        +0.000  +0.000  +0.000
+  [EMBED] saved /content/drive/MyDrive/brats_runs/v18_l4_calib_r1/viz_v18/embed_audit_ep001.png
+  [ckpt-local] ep=1  3285.4 MB
+  [ckpt-drive] ✓
+[CALIBRATION-L4] ep=1 (warm-up) duration=1957.6s (32.63m)
+
+[SLOW-EPOCH ALERT] ep=1 duration=32.63m > threshold=20.00m! Recommended GPU: A100
+[SLOW-EPOCH RESUME] python3 Bratsv18.py --data-dir /content/drive/MyDrive/InputScans_Final --output-dir /content/drive/MyDrive/brats_runs/v18_l4_calib_r1 --local-ckpt-dir /content --epochs 15 --hd95-interval 5 --skip-ep1-hd95 --stage-local --stage-dir /content/InputScans_Final --calibrate-l4 --early-stopping-patience 30 --slow-epoch-threshold-min 20.0
+  [SLOW-EPOCH EXIT] Resume checkpoint saved; exiting cleanly (code 0) for A100 switch.
