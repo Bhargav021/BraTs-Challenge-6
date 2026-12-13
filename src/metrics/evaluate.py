@@ -83,6 +83,8 @@ def lesion_scores(gt: np.ndarray, pred: np.ndarray, spacing: tuple = (1., 1., 1.
             lesions.append({"vol_mm3": vol, "dice": 0.0, "nsd": 0.0, "hd95": HD95_PENALTY, "detected": False})
             continue
         # crop covering the lesion and every matched pred component (they may extend past the ROI)
+        # ponytail: box spans whole matched pred components; one huge pred blob over N lesions costs
+        # O(N x volume) per region. Clip per lesion if a real run is slow.
         box = _union_slices([sl] + [pred_slices[i - 1] for i in ids], gt.shape, 1)
         g = gt_comb[box] == k
         p = np.isin(pred_lab[box], ids)
@@ -116,6 +118,7 @@ def score_run(pred_dir: "str | Path", pred_key: str = "pred_post") -> dict:
     pred_dir = Path(pred_dir)
     meta_path = pred_dir / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+    meta = {k: _clean(v) for k, v in meta.items()}  # non-finite (e.g. diverged ckpt score) -> null
     meta["n_failed"] = len(meta.get("failed", []))
     meta["pred_key"] = pred_key
     cases = {}
@@ -126,6 +129,8 @@ def score_run(pred_dir: "str | Path", pred_key: str = "pred_post") -> dict:
                      for name, key in (("mean_in_gt", "soft_mean_in_gt"), ("max", "soft_max"))}
         c["spacing_default"] = bool(z["spacing_default"])
         cases[f.stem] = c
+    if not cases:
+        raise SystemExit(f"[evaluate] no *.npz in {pred_dir}: nothing to score")
     meta["n_scored"] = len(cases)
     regions = {}
     for r in REGIONS:
@@ -135,6 +140,8 @@ def score_run(pred_dir: "str | Path", pred_key: str = "pred_post") -> dict:
         small = [l["detected"] for v in per.values() for l in v["lesions"] if l["vol_mm3"] < SMALL_MM3]
         regions[r] = {
             "dice_mean": _mean(d), "dice_median": _median(d),
+            # official mean counts both-empty cases as 1; this one only averages cases where GT has the region
+            "dice_mean_present": _mean([v["dice"] for v in per.values() if v["gt_any"]]),
             "nsd_mean": _mean(n), "nsd_median": _median(n),
             "hd95_mean": _mean([v["hd95"] for v in per.values()]),
             "n_cases": len(per),
@@ -166,11 +173,11 @@ def render_md(sc: dict) -> str:
     lines = ["# Scorecard", "",
              f"ckpt: `{m.get('ckpt', '?')}` (epoch {m.get('ckpt_epoch', '?')}) · pred: `{m['pred_key']}` · "
              f"gate: {m.get('gate', '?')} · tta: {m.get('tta', '?')} · scored {m['n_scored']} · failed {m['n_failed']}",
-             "", "| Region | Dice mean | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty"
+             "", "| Region | Dice mean | Dice mean (GT present) | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty"
              " | empty-GT FP | TP | FN | FP | tiny GT | small det |",
-             "|---|" + "---|" * 14]
+             "|" + "---|" * 15]
     for r, v in sc["regions"].items():
-        cols = ("dice_mean", "dice_median", "nsd_mean", "nsd_median", "hd95_mean", "n_gt_present", "n_both_empty",
+        cols = ("dice_mean", "dice_mean_present", "dice_median", "nsd_mean", "nsd_median", "hd95_mean", "n_gt_present", "n_both_empty",
                 "n_empty_gt_fp", "n_tp", "n_fn", "n_fp", "n_gt_tiny", "small_detect_rate")
         lines.append(f"| {r} | " + " | ".join(_fmt(v[c]) for c in cols) + " |")
     lines += ["", "## Worst 5 cases per region (by lesion-wise Dice)", ""]

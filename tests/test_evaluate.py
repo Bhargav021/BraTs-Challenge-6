@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pytest
 
-from src.metrics.evaluate import lesion_scores, main, score_case, score_run
+from src.metrics.evaluate import lesion_scores, main, render_md, score_case, score_run
 
 SHAPE = (40, 40, 40)
 
@@ -55,7 +55,30 @@ def test_gt_empty_pred_present():
 
 def test_tiny_gt_lesion_ignored():
     r = lesion_scores(cube((10, 10, 10), 3), np.zeros(SHAPE, bool), (1., 1., 1.))
-    assert (r["dice"], r["n_gt"], r["n_gt_tiny"]) == (1.0, 0, 1)
+    assert (r["dice"], r["nsd"], r["hd95"], r["n_gt"], r["n_gt_tiny"]) == (1.0, 1.0, 0.0, 0, 1)
+
+
+def test_pred_on_tiny_gt_is_not_fp():
+    # reference: pred components overlapping any GT lesion (even a dropped tiny one) are not FP
+    g = cube((10, 10, 10), 3)
+    r = lesion_scores(g, g.copy(), (1., 1., 1.))
+    assert (r["dice"], r["n_fp"], r["n_gt"]) == (1.0, 0, 0)
+
+
+def test_spacing_applies_to_array_axes():
+    g = cube((10, 10, 10), 10)
+    along0 = lesion_scores(g, cube((11, 10, 10), 10), (2., 1., 1.))  # 1-voxel shift on axis 0 = 2 mm
+    along2 = lesion_scores(g, cube((10, 10, 11), 10), (2., 1., 1.))  # 1-voxel shift on axis 2 = 1 mm
+    assert along0["nsd"] < 1.0 and along0["hd95"] == pytest.approx(2.0)
+    assert along2["nsd"] == pytest.approx(1.0) and along2["hd95"] == pytest.approx(1.0)
+
+
+def test_lesion_touching_volume_edge():
+    g = cube((0, 0, 0), 5)
+    p = cube((0, 0, 0), (5, 5, 12))  # one pred slab running along the edge
+    r = lesion_scores(g, p, (1., 1., 1.))
+    assert (r["n_tp"], r["n_fp"]) == (1, 0)
+    assert r["dice"] == pytest.approx(2 * 125 / (125 + 300))
 
 
 def test_threshold_uses_mm3():
@@ -114,7 +137,10 @@ def test_score_run_counts_failed_and_empty(tmp_path):
     assert sc["meta"]["n_failed"] == 1
     ed = sc["regions"]["ED"]
     assert (ed["n_cases"], ed["n_gt_present"], ed["n_both_empty"]) == (2, 1, 1)
-    assert ed["dice_mean"] == pytest.approx(1.0)
+    assert ed["dice_mean"] == pytest.approx(1.0) and ed["dice_mean_present"] == pytest.approx(1.0)
+    net = sc["regions"]["NET"]  # A: both empty (1.0), B: present and missed (0.0)
+    assert net["dice_mean"] == pytest.approx(0.5) and net["dice_mean_present"] == pytest.approx(0.0)
+    assert sc["regions"]["CC"]["dice_mean_present"] is None
     assert sc["regions"]["WT"]["worst5"] == ["B", "A"]
     assert sc["cases"]["B"]["soft"]["mean_in_gt"]["ET"] == pytest.approx(0.07)
     assert sc["cases"]["A"]["soft"]["mean_in_gt"]["ET"] is None
@@ -129,3 +155,26 @@ def test_cli_writes_scorecard(tmp_path):
     assert main(["--pred-dir", str(tmp_path), "--out-dir", str(out)]) == 0
     assert json.loads((out / "scorecard.json").read_text())["regions"]["NET"]["dice_mean"] == 1.0
     assert "| NET |" in (out / "scorecard.md").read_text()
+
+
+def test_meta_nan_sanitized(tmp_path):
+    a = np.zeros(SHAPE, np.uint8)
+    _write_case(tmp_path, "A", a, a)
+    (tmp_path / "meta.json").write_text('{"ckpt_combined_score": NaN, "failed": []}')
+    sc = score_run(tmp_path)
+    assert sc["meta"]["ckpt_combined_score"] is None
+    json.dumps(sc, allow_nan=False)
+
+
+def test_empty_pred_dir_fails_loudly(tmp_path):
+    with pytest.raises(SystemExit):
+        score_run(tmp_path)
+
+
+def test_scorecard_md_table_is_well_formed(tmp_path):
+    a = np.zeros(SHAPE, np.uint8)
+    _write_case(tmp_path, "A", a, a)
+    md = render_md(score_run(tmp_path))
+    rows = [l for l in md.splitlines() if l.startswith("|")]
+    assert len({l.count("|") for l in rows}) == 1  # header, separator and rows share a column count
+    assert set(rows[1].replace("|", "")) == {"-"}
