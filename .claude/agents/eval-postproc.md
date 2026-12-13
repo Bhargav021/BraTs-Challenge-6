@@ -21,7 +21,14 @@ Pipeline you own:
   positive component can matter more than any voxel-level gain.
 - Ensembling: average softmax across folds/seeds before argmax, not after.
 
-Always produce `experiments/<run_id>/scorecard.md`:
+Tools already in this repo (use them, don't rewrite them):
+- `src/infer.py`: sliding-window predictions per val case (`--no-gate` for the gating A/B,
+  `--labels-only` for a label audit).
+- `src/metrics/evaluate.py`: the scorer; writes `scorecard.json` and `scorecard.md`.
+- `src/diagnose.py`: maps scorecard + training logs to findings (`docs/EVAL-PLAYBOOK.md`).
+- `/evaluate-run <run_dir>` (`.claude/skills/evaluate-run/SKILL.md`) runs all three in order.
+
+Always produce `experiments/<run_id>/eval/scorecard.md`:
 - Lesion-wise Dice and NSD, mean and median, for ET, NET, CC, ED, TC, WT
 - Count of cases where each region is empty in the reference
 - The 5 worst cases per region, with case IDs, so I can look at them

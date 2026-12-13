@@ -28,7 +28,9 @@ Either way, report back only:
   last epoch; the trend across the last 5 epochs (improving / flat / diverging)
 - **Anything matching** `Traceback|Error|CUDA out of memory|nan|WARN|OOM` — quoted
   verbatim
-- **Verdict:** healthy / stalled / crashed / finished, and the single recommended action
+- **Verdict:** healthy / stalled / crashed / finished, and the single recommended action.
+  If finished or crashed, the recommended action includes `/evaluate-run <run_dir>`.
+  Suggest it; do not run it yourself (it costs CPU hours or GPU time).
 
 Rules:
 - Quote the log. Never paraphrase a number out of it.

@@ -3,6 +3,30 @@
 ## Blocking me
 _Questions Claude cannot answer alone. Each has options and a recommendation._
 
+- **NEW 2026-12-13 — Where are the v18 epoch-9–12 artifacts?** The Drive run dir
+  `brats_runs/v18_l4_calib_r1/` only has logs, metrics and checkpoints up to epoch 8
+  (status file still says "running"); you said training died at epoch 12. If newer logs or
+  a newer `best_brats_v18.pt` exist (Colab VM, another Drive folder), point
+  `/evaluate-run` at them; otherwise the epoch-8 best checkpoint is what gets scored.
+- **NEW 2026-12-13 — BraTS 2025 scorer parameters are unconfirmed.** `src/metrics/evaluate.py`
+  uses the BraTS-2023 reference PED values (dilation 3, 50 mm³ threshold) and NSD at
+  1.0 mm. The 2025 Synapse page did not load and the 2023 code has no NSD. Recommendation:
+  check the official 2025 evaluation code or forum before the final submission; the
+  values are one constant each in `CONVENTIONS`.
+- **NEW 2026-12-13 — v19 fixes surfaced by the v18 review (not applied, they change
+  training):** (1) `logits_to_probs` gated background `bg = 1 − wt_p·(1−cls_bg)` blocks any
+  foreground where `wt_p ≤ 0.5` (the `/evaluate-run` gating A/B measures the cost);
+  (2) in-training lesion metrics exclude both-empty cases (`-1`) instead of scoring 1;
+  (3) `floor_ok` uses `> 0`, which eps-smoothed values pass; (4) the sampler never targets
+  ED (label 4) as a rare class but does target NET, the dominant class; (5) whether
+  `codebase/Bratsv18.py` should import `src/metrics/evaluate.py` so training and
+  evaluation share one definition. Recommendation: decide after the first scorecard.
+- **NEW 2026-12-13 — CLAUDE.md says this machine has no local Drive mount.** `~/gdrive`
+  is now an rclone mount (`configs/paths.yaml` updated). CLAUDE.md's "Machine and paths"
+  section was left as-is because it is your file; update it if the mount is permanent.
+- **NEW 2026-12-13 — `tests/test_bratsv18.py` cannot run.** It imports `Bratsv18.py` from
+  the repo root, which is staged-deleted (the script now lives in `codebase/`).
+
 - **[CLOSED 2026-10-05] Verify the official label mapping against the actual raw `.pt`
   label tensors.** Two real preprocessed files (`BraTS-PED-00008-000.pt`,
   `BraTS-PED-00009-000.pt`, downloaded directly to local disk, bypassing the Drive MCP
@@ -126,6 +150,18 @@ _Questions Claude cannot answer alone. Each has options and a recommendation._
 
 ## Reading for me
 _Papers and concepts, each with why it matters here and how long it takes._
+
+- **BraTS lesion-wise metrics** (BraTS-2023-Metrics README and `metrics.py`,
+  github.com/rachitsaluja/BraTS-2023-Metrics) — exactly how lesions are matched, why
+  dilation merges nearby fragments, and why a missed small lesion costs as much as a
+  missed large one. This is the scoring rule our `src/metrics/evaluate.py` copies. ~20 min.
+- **Nikolov et al. 2021, "Clinically applicable segmentation of head and neck anatomy…"**
+  (the surface Dice / NSD paper) — what NSD measures that Dice does not (boundary
+  agreement within a tolerance), and how the tolerance choice changes the number. ~30 min
+  for the method section.
+- **nnU-Net (Isensee et al. 2021), sections on loss and sampling** — the baseline answer
+  to "a rare class is never predicted": Dice + CE and foreground oversampling, before any
+  class weights. Relevant because v18's ET/CC/ED never get predicted. ~30 min.
 
 - **Mulvany et al., arXiv 2410.14020** (BraTS-PED 2024 cascade) — cited in `Bratsv16.py`'s
   own docstring as the source for the dual-head/cascaded design rationale (splitting an

@@ -279,3 +279,29 @@ Evidence: direct `torch.load()` inspection of `BraTS-PED-00008-000.pt` and
 `BraTS-PED-00009-000.pt` (this session); `PreprocessingScans.py` lines 26-27, 203-317;
 `docs/literature/collection-brats-peds-facts.md` (official TCIA page, user-updated);
 `Bratsv18.py` lines 1624-1625 (viz channel-order cross-check).
+
+## D-009: Post-run evaluation pipeline and official scorer conventions (2026-12-13)
+Status: accepted
+Context: v18 (`v18_l4_calib_r1`) logged eight epochs whose metrics came from the committed
+`Bratsv18.py` (eps-smoothed Dice, weighted CombScore, 5-volume HD95), while the metric
+fixes live only in `codebase/Bratsv18.py`. Even the fixed in-training metrics differ from
+the BraTS reference: no GT dilation, no 50 mm³ lesion threshold, both-empty cases excluded
+instead of scored 1, HD95 ignoring misses. ET/CC/ED were never predicted in any epoch yet
+the checkpoint floor gate passed. There was no repeatable way to score a checkpoint.
+Options: (a) add an `--eval-only` mode inside `Bratsv18.py`; (b) a wrapper script importing
+Bratsv18's metric functions; (c) a standalone scorer at `src/metrics/evaluate.py` that
+follows the BraTS reference, plus a prediction writer and a log/scorecard diagnoser.
+Decision: (c), chosen by the user. `src/metrics/evaluate.py` is the only source of
+reported numbers (rule 4, D-001). Conventions: BraTS-2023-Metrics `metrics.py` PED entry
+(dilation 3, 26-connectivity, GT lesions ≤ 50 mm³ dropped, FP lesions in the denominator,
+both-empty = 1, HD95 penalty 374), NSD at 1.0 mm per lesion. Bratsv18's in-training
+metrics are fast proxies only. Evaluation runs on local CPU by default through the
+`~/gdrive` rclone mount (no Colab Drive-mount click, D-007); `--device cuda` stays available.
+No TTA in evaluation. The gating A/B (`--no-gate`) is part of every evaluation because
+gating is inference-only and its cost is measurable without retraining.
+Consequences: `/evaluate-run <run_dir>` (skill) runs infer → evaluate → diagnose → critic.
+The rule catalogue in `docs/EVAL-PLAYBOOK.md` maps each scorecard/log symptom to a bucket,
+code symbols and a next experiment. Bratsv18 still computes its own proxy metrics; making
+it import from `src/metrics` is a v19 decision, not done here.
+Evidence: `docs/superpowers/plans/2026-12-13-post-run-eval-pipeline.md`;
+`tests/test_evaluate.py`, `tests/test_infer.py`, `tests/test_diagnose.py`.

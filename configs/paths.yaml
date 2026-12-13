@@ -18,14 +18,14 @@ drive_account: "limbasiabb@gmail.com"
 # legacy channel's Drive mirror: "mcp" = the mcp__claude_ai_Google_Drive__* tools
 # (recommended, already authenticated, zero local setup). "rclone" = a local mount that
 # scripts/tail_run.py reads directly. "both" if you later add an rclone mount.
-read_channel: "mcp"
+read_channel: "both"
 
 local:
-  # This machine does not mount Google Drive on disk. Do not read data_root or
-  # drive_runs as filesystem paths here — there is no local training/data access,
-  # only code editing, CPU-only tests, and reading logs via the MCP connector.
-  data_root: null
-  drive_runs: null
+  # ~/gdrive is an rclone FUSE mount of the Drive account above (found 2026-12-13).
+  # Reads are slow-ish (network-backed) but work for CPU evaluation (/evaluate-run).
+  # If the mount is absent on a machine, set these back to null.
+  data_root: "/home/bhargav/gdrive/InputScans_Final"
+  drive_runs: "/home/bhargav/gdrive/brats_runs"
   experiments: "./experiments"
 
 colab:
