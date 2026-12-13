@@ -22,14 +22,14 @@ CLASSES = ("ET", "NET", "CC", "ED")
 _RE = {
     "train": re.compile(r"^\[train\] ep=(\d+)\S* batch=(\d+)"),
     "epoch": re.compile(r"EPOCH\s+(\d+)\s+│.*AuxScale=([\d.]+)"),
-    "kv": re.compile(r"(\w+)=([\d.]+)"),
+    "kv": re.compile(r"(\w+)=([-+]?[\d.]+(?:e[-+]?\d+)?)"),
     "guard": re.compile(r"\[GRAD-GUARD\] ep(\d+): gn=(INF|[\d.]+)"),
     "ckpt": re.compile(r"\[ckpt-local\] ep=(\d+)\s+([\d.]+) MB"),
     "size": re.compile(r"SizeDice small=([\d.]+)\s+med=([\d.]+)\s+large=([\d.]+)"),
     "full_hdr": re.compile(r"\[(?:HD95|FULL-VAL) ep=(\d+)\]"),
     "full_wt": re.compile(r"\[HD95\] WT Dice=([\d.]+)|\[FULL-VAL\] \S*/WT\s.*VoxDice=([\d.]+)"),
     "embed_hdr": re.compile(r"\[EMBED\] ep(\d+)\s+cosine"),
-    "embed_row": re.compile(r"^\s+(\S+)\s+((?:[+-]\d+\.\d+\s*)+)$"),
+    "embed_row": re.compile(r"^\s+(\S+)\s+((?:[+-]?\d+\.\d+\s*)+)$"),
 }
 
 
@@ -51,16 +51,16 @@ def _parse_log(lines: list) -> tuple:
         elif m := _RE["epoch"].search(line):
             cur = int(m.group(1))
             ep.setdefault(cur, {})["aux_scale"] = float(m.group(2))
-        elif line.lstrip().startswith("Aux meta=") and cur is not None:
-            ep[cur]["aux"] = {k: float(v) for k, v in _RE["kv"].findall(line)}
+        elif line.lstrip().startswith("Aux meta=") and (e := cur or (last and last[0])):
+            ep.setdefault(e, {})["aux"] = {k: float(v) for k, v in _RE["kv"].findall(line)}
         elif m := _RE["guard"].search(line):
             e = ep.setdefault(int(m.group(1)), {})
             k = "grad_inf" if m.group(2) == "INF" else "grad_spike"
             e[k] = e.get(k, 0) + 1
         elif m := _RE["ckpt"].search(line):
             ep.setdefault(int(m.group(1)), {})["ckpt_mb"] = float(m.group(2))
-        elif (m := _RE["size"].search(line)) and cur is not None:
-            ep[cur].setdefault("size_dice", dict(zip(("small", "med", "large"), map(float, m.groups()))))
+        elif (m := _RE["size"].search(line)) and (e := cur or (last and last[0])):
+            ep.setdefault(e, {}).setdefault("size_dice", dict(zip(("small", "med", "large"), map(float, m.groups()))))
         elif m := _RE["full_hdr"].search(line):
             full_ep = int(m.group(1))
         elif (m := _RE["full_wt"].search(line)) and full_ep is not None:
@@ -80,42 +80,64 @@ def _first_epoch(lines: list) -> int:
 
 def load_run(run_dir: "str | Path") -> dict:
     run_dir = Path(run_dir)
-    rows = {}
+    rows, warnings = {}, []
     for f in sorted(run_dir.glob("metrics*.jsonl")):
-        for line in f.read_text().splitlines():
-            if line.strip():
+        for i, line in enumerate(f.read_text().splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
                 r = json.loads(line)
-                rows[r["epoch"]] = r  # later duplicate epoch wins
+            except json.JSONDecodeError:  # a crash often leaves a half-written last line
+                warnings.append(f"{f.name}:{i} unparsable line skipped")
+                continue
+            if "epoch" not in r:
+                warnings.append(f"{f.name}:{i} row without epoch skipped")
+                continue
+            rows[r["epoch"]] = r  # later duplicate epoch wins
     # order logs by the first epoch they train (mtimes do not survive git); later file wins per epoch
     logs = sorted(((p.name, p.read_text(errors="replace").splitlines()) for p in run_dir.glob("train*.log")),
                   key=lambda nl: (_first_epoch(nl[1]), nl[0]))
     epochs, last = {}, None
     for _, lines in logs:
         ep, l = _parse_log(lines)
-        epochs.update(ep)
-        last = l or last
-    status_files = sorted(run_dir.glob("status*.json"))
+        for k, e in ep.items():  # later file wins per key; event counters add up (a re-run epoch's
+            dst = epochs.setdefault(k, {})  # skips in the crashed attempt still happened)
+            for key, v in e.items():
+                dst[key] = dst.get(key, 0) + v if key in ("grad_inf", "grad_spike") else v
+        last = max(filter(None, (last, l)), default=None)  # furthest point the run reached
+    status = None
+    for f in run_dir.glob("status*.json"):
+        try:
+            st = json.loads(f.read_text())
+        except json.JSONDecodeError:
+            warnings.append(f"{f.name} unparsable, ignored")
+            continue
+        if status is None or str(st.get("updated_at", "")) > str(status.get("updated_at", "")):
+            status = st
     return {"dir": str(run_dir), "log_files": [n for n, _ in logs], "rows": [rows[k] for k in sorted(rows)],
             "epochs": epochs, "last_log": {"epoch": last[0], "batch": last[1]} if last else None,
-            "status": json.loads(status_files[0].read_text()) if status_files else None}
+            "status": status, "warnings": warnings}
 
 
-def F(id, bucket, sev, title, evidence, search, next_):
+def F(id: str, bucket: str, sev: str, title: str, evidence: list, search: list, next_: str) -> dict:
     return {"id": id, "bucket": bucket, "severity": sev, "title": title,
             "evidence": evidence, "search": search, "next": next_}
 
 
 # ── L*: training-log rules ────────────────────────────────────────────────────────────────────
-def l01_run_incomplete(c):
+def l01_run_incomplete(c: dict) -> list:
     run, rows, out = c["run"], c["run"]["rows"], []
     last_row = rows[-1]["epoch"] if rows else 0
     ll, st = run["last_log"], run["status"]
     ev = []
     if ll and ll["epoch"] > last_row:
         ev.append(f"log reaches ep{ll['epoch']} batch {ll['batch']} but last metrics row is ep{last_row}")
-    if st and st.get("status") == "running" and rows and st.get("updated_at"):
-        age = (c["now"] - datetime.fromisoformat(st["updated_at"].replace("Z", "+00:00"))).total_seconds()
-        if age > 2 * max(r.get("epoch_seconds", 0) for r in rows):
+    ep_s = [r["epoch_seconds"] for r in rows if r.get("epoch_seconds")]
+    if st and st.get("status") == "running" and ep_s and st.get("updated_at"):
+        ts = datetime.fromisoformat(str(st["updated_at"]).replace("Z", "+00:00"))
+        ts = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)  # naive timestamps are UTC
+        age = (c["now"] - ts).total_seconds()
+        if age > 2 * max(ep_s):
             ev.append(f"status says running, last update {age / 3600:.1f} h ago (epoch {st.get('epoch')}/{st.get('total_epochs')})")
     if ev:
         out.append(F("L01", "INFRA", "high", "Run died without a recorded failure", ev, ["_write_status"],
@@ -123,7 +145,7 @@ def l01_run_incomplete(c):
     return out
 
 
-def l02_code_mismatch(c):
+def l02_code_mismatch(c: dict) -> list:
     rows = c["run"]["rows"]
     if rows and not any("full_val_ran" in r for r in rows):
         return [F("L02", "EVAL", "high", "Logs were produced by pre-fix metric code",
@@ -133,7 +155,7 @@ def l02_code_mismatch(c):
     return []
 
 
-def l03_class_never_predicted(c):
+def l03_class_never_predicted(c: dict) -> list:
     rows, out = c["run"]["rows"], []
     for k, name in CLS_KEYS.items():
         vals = [r[f"{k}_dice"] for r in rows if f"{k}_dice" in r]
@@ -146,7 +168,7 @@ def l03_class_never_predicted(c):
     return out
 
 
-def l04_floor_fooled(c):
+def l04_floor_fooled(c: dict) -> list:
     bad = [r["epoch"] for r in c["run"]["rows"]
            if r.get("floor_ok") and min(r.get("c1_dice", 1), r.get("c3_dice", 1)) < 1e-3]
     if bad:
@@ -156,11 +178,11 @@ def l04_floor_fooled(c):
     return []
 
 
-def l06_hd95_stale(c):
+def l06_hd95_stale(c: dict) -> list:
     rows = c["run"]["rows"]
     stale = [b["epoch"] for a, b in zip(rows, rows[1:])
              if b.get("hd95_seconds") == 0 and b.get("hd95_wt", -1) != -1 and b.get("hd95_wt") == a.get("hd95_wt")]
-    if len(stale) >= 2:
+    if stale:  # >= 2 consecutive rows with the same value and no HD95 compute time
         return [F("L06", "EVAL", "med", "HD95 values carried forward, not recomputed",
                   [f"hd95_wt identical with hd95_seconds=0 at epochs {stale}"], ["metric_row", "last_hd95"],
                   "Write null when full-volume eval did not run.")]
@@ -171,7 +193,7 @@ def _ep_sum(c, key):
     return sum(e.get(key, 0) for e in c["run"]["epochs"].values())
 
 
-def l07_amp_overflow(c):
+def l07_amp_overflow(c: dict) -> list:
     n = _ep_sum(c, "grad_inf")
     if n >= 1:
         eps = sorted(k for k, e in c["run"]["epochs"].items() if e.get("grad_inf"))
@@ -180,7 +202,7 @@ def l07_amp_overflow(c):
     return []
 
 
-def l08_grad_spikes(c):
+def l08_grad_spikes(c: dict) -> list:
     n = _ep_sum(c, "grad_spike")
     if n >= 3:
         return [F("L08", "OPTIM", "med", "Repeated gradient-spike skips", [f"{n} non-INF GRAD-GUARD skips"],
@@ -188,7 +210,7 @@ def l08_grad_spikes(c):
     return []
 
 
-def l09_ckpt_bloat(c):
+def l09_ckpt_bloat(c: dict) -> list:
     mb = [e["ckpt_mb"] for _, e in sorted(c["run"]["epochs"].items()) if "ckpt_mb" in e]
     if mb and (mb[-1] / mb[0] > 2 or mb[-1] > 1000):
         return [F("L09", "INFRA", "med", "Resume checkpoint grows every epoch", [f"ckpt {mb[0]:.0f} -> {mb[-1]:.0f} MB"],
@@ -196,7 +218,7 @@ def l09_ckpt_bloat(c):
     return []
 
 
-def l10_epoch_overhead(c):
+def l10_epoch_overhead(c: dict) -> list:
     rows = c["run"]["rows"]
     if rows and rows[-1].get("epoch_seconds"):
         r = rows[-1]
@@ -208,7 +230,7 @@ def l10_epoch_overhead(c):
     return []
 
 
-def l11_dead_aux(c):
+def l11_dead_aux(c: dict) -> list:
     eps = c["run"]["epochs"].values()
     aux = [v for e in eps for v in e.get("aux", {}).values()]
     if aux and not any(aux) and any(e.get("aux_scale", 0) > 0 for e in eps):
@@ -217,7 +239,7 @@ def l11_dead_aux(c):
     return []
 
 
-def l12_wt_recall_swing(c):
+def l12_wt_recall_swing(c: dict) -> list:
     v = [r["wt_recall"] for r in c["run"]["rows"] if r["epoch"] > WARMUP and "wt_recall" in r]
     if len(v) >= 2 and max(v) - min(v) > 0.15:
         return [F("L12", "ARCH", "med", "WT recall swings between epochs",
@@ -226,7 +248,7 @@ def l12_wt_recall_swing(c):
     return []
 
 
-def l13_small_lesions(c):
+def l13_small_lesions(c: dict) -> list:
     sd = [e["size_dice"] for _, e in sorted(c["run"]["epochs"].items()) if "size_dice" in e]
     if sd and sd[-1]["large"] - sd[-1]["small"] > 0.5:
         return [F("L13", "LESION", "high", "Small lesions segmented far worse than large",
@@ -236,7 +258,7 @@ def l13_small_lesions(c):
     return []
 
 
-def l14_patch_vs_full(c):
+def l14_patch_vs_full(c: dict) -> list:
     rows = {r["epoch"]: r for r in c["run"]["rows"]}
     ev = [f"ep{k}: full-volume WT {e['full_wt']:.3f} vs patch WT {rows[k]['raw_wt']:.3f}"
           for k, e in sorted(c["run"]["epochs"].items())
@@ -247,10 +269,11 @@ def l14_patch_vs_full(c):
     return []
 
 
-def l15_val_divergence(c):
+def l15_val_divergence(c: dict) -> list:
     rows = c["run"]["rows"]
     ev = [f"ep{b['epoch']}: val_loss +{b['val_loss'] / a['val_loss'] - 1:.1%} while seg_loss fell"
-          for a, b in zip(rows, rows[1:]) if b["epoch"] > WARMUP and "val_loss" in a and "val_loss" in b
+          for a, b in zip(rows, rows[1:]) if b["epoch"] > WARMUP
+          and all(k in r for r in (a, b) for k in ("val_loss", "seg_loss"))
           and b["val_loss"] > 1.05 * a["val_loss"] and b["seg_loss"] < a["seg_loss"]]
     if ev:
         return [F("L15", "OPTIM", "low", "Validation loss rose while training loss fell", ev,
@@ -258,7 +281,7 @@ def l15_val_divergence(c):
     return []
 
 
-def l16_feature_collapse(c):
+def l16_feature_collapse(c: dict) -> list:
     emb = [e["embed"] for _, e in sorted(c["run"]["epochs"].items()) if e.get("embed")]
     if emb:
         cos = next((v for (a, b), v in emb[-1].items() if a.startswith("ET") and b.startswith("CC")), None)
@@ -274,7 +297,7 @@ def _regions(c):
     return c["sc"]["regions"].items() if c["sc"] else ()
 
 
-def s01_region_zero(c):
+def s01_region_zero(c: dict) -> list:
     return [F(f"S01:{r}", "LOSS", "high", f"{r} lesion Dice ~0 where present",
               [f"{r} mean lesion Dice over {v['n_gt_present']} GT-present cases = {v['dice_mean_present']:.3f}"],
               ["CLS_CE_WEIGHTS", "DualHeadSegLoss._cls_loss_one_scale", "ImprovedBraTSDataset._sample"],
@@ -283,28 +306,28 @@ def s01_region_zero(c):
             and v["dice_mean_present"] < 0.05]
 
 
-def s02_fn_dominant(c):
+def s02_fn_dominant(c: dict) -> list:
     return [F(f"S02:{r}", "LOSS", "med", f"{r} errors are mostly missed lesions",
               [f"{r} FN={v['n_fn']} FP={v['n_fp']}"], ["CLS_CE_WEIGHTS", "logits_to_probs", "ImprovedBraTSDataset._sample"],
               "Increase recall: class weights, rare-class sampling, gating fix.")
             for r, v in _regions(c) if v["n_fn"] > 0 and v["n_fn"] > 2 * v["n_fp"]]
 
 
-def s03_fp_dominant(c):
+def s03_fp_dominant(c: dict) -> list:
     return [F(f"S03:{r}", "LESION", "med", f"{r} errors are mostly false-positive lesions",
               [f"{r} FP={v['n_fp']} FN={v['n_fn']}"], ["postprocess", "MIN_COMPONENT_VOXELS"],
               "Sweep per-class minimum component size on val.")
             for r, v in _regions(c) if v["n_fp"] > 0 and v["n_fp"] > 2 * v["n_fn"]]
 
 
-def s04_empty_hallucination(c):
+def s04_empty_hallucination(c: dict) -> list:
     return [F(f"S04:{r}", "LESION", "med", f"{r} predicted in cases where it is absent",
               [f"{v['n_empty_gt_fp']} cases with empty GT but predicted {r}"], ["postprocess", "remove_small"],
               "Add presence filtering for this class (size or confidence threshold).")
             for r, v in _regions(c) if v["n_empty_gt_fp"] >= 1]
 
 
-def s05_small_miss(c):
+def s05_small_miss(c: dict) -> list:
     return [F(f"S05:{r}", "LESION", "high", f"{r} small lesions mostly missed",
               [f"{r} detection rate for lesions < 1000 mm3 = {v['small_detect_rate']:.2f}"],
               ["ImprovedBraTSDataset._sample", "MIN_COMPONENT_VOXELS", "PATCH_SIZE"],
@@ -312,7 +335,7 @@ def s05_small_miss(c):
             for r, v in _regions(c) if v.get("small_detect_rate") is not None and v["small_detect_rate"] < 0.5]
 
 
-def s06_label_noise(c):
+def s06_label_noise(c: dict) -> list:
     out = []
     for r, v in _regions(c):
         tot = v["n_gt_lesions"] + v["n_gt_tiny"]
@@ -323,7 +346,7 @@ def s06_label_noise(c):
     return out
 
 
-def s07_soft_signal(c):
+def s07_soft_signal(c: dict) -> list:
     if not c["sc"]:
         return []
     out = []
@@ -345,16 +368,17 @@ def s07_soft_signal(c):
     return out
 
 
-def s08_gating_cost(c):
+def s08_gating_cost(c: dict) -> list:
     if not (c["sc"] and c["nogate"]):
         return []
     return [F(f"S08:{r}", "ARCH", "high", f"WT gating costs {r} Dice",
               [f"{r} dice_mean ungated {c['nogate']['regions'][r]['dice_mean']:.3f} vs gated {v['dice_mean']:.3f}"],
               ["logits_to_probs", "WT_CONDITIONAL_GATING"], "Fix the gated background formula (bg = cls_bg or gate fg only).")
-            for r, v in _regions(c) if c["nogate"]["regions"][r]["dice_mean"] - v["dice_mean"] > 0.02]
+            for r, v in _regions(c) if r in c["nogate"]["regions"]
+            and c["nogate"]["regions"][r]["dice_mean"] - v["dice_mean"] > 0.02]
 
 
-def s09_boundary(c):
+def s09_boundary(c: dict) -> list:
     wt = c["sc"]["regions"].get("WT") if c["sc"] else None
     if wt and wt["dice_mean"] - wt["nsd_mean"] > 0.15:
         return [F("S09", "LESION", "med", "WT boundaries are poor relative to overlap",
@@ -389,6 +413,7 @@ def render_md(run: dict, scorecard: "dict | None", findings: list) -> str:
          f"- last log line: ep{run['last_log']['epoch']} batch {run['last_log']['batch']}" if run["last_log"] else "- no [train] lines",
          f"- status file: {run['status'].get('status')} (epoch {run['status'].get('epoch')}/{run['status'].get('total_epochs')}, "
          f"updated {run['status'].get('updated_at')})" if run["status"] else "- no status file",
+         *[f"- warning: {w}" for w in run.get("warnings", [])],
          "", "## Official scorecard", ""]
     if scorecard:
         from src.metrics.evaluate import render_md as scorecard_md  # numpy/scipy only needed here

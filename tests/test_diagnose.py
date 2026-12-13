@@ -1,6 +1,7 @@
 """src/diagnose.py against the real v18 ep1-8 logs and a synthetic scorecard."""
 import copy
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -44,15 +45,14 @@ def test_log_rules_fire_on_fixture():
     got = _ids(diagnose(RUN))
     want = {"L01", "L02", "L03:ET", "L03:CC", "L03:ED", "L04", "L06", "L07", "L08", "L09", "L10",
             "L11", "L12", "L13", "L14", "L15", "L16"}
-    assert want <= got, want - got
-    assert "L03:NET" not in got
+    assert got == want, (want - got, got - want)
 
 
 def test_scorecard_rules(synth, tmp_path):
     (tmp_path / "train.log").write_text("")  # log rules have nothing to say
     got = _ids(diagnose(tmp_path, scorecard=synth))
-    assert {"S01:ET", "S02:ET", "S03:WT", "S04:ED", "S06:ED", "S07:ET", "S09"} <= got
-    assert "S01:CC" not in got and "S07:NET" not in got and "S08:WT" not in got
+    assert got == {"S01:ET", "S02:ET", "S03:NET", "S03:ED", "S03:WT", "S04:ED", "S05:ET", "S06:ED",
+                   "S07:ET", "S07:ED", "S09"}
     s07 = next(f for f in diagnose(tmp_path, scorecard=synth) if f["id"] == "S07:ET")
     assert "never committed" in s07["title"]
 
@@ -103,4 +103,70 @@ def test_search_symbols_exist_in_training_script(synth):
         r["dice_mean"] += 0.1  # make every S08 fire too
     findings = diagnose(RUN, scorecard=synth, scorecard_nogate=nogate)
     syms = {s for f in findings for s in f["search"] if not s.endswith(".py")}
-    assert {s for s in syms if s.split(".")[-1] not in src} == set()
+    assert {s for s in syms if not re.search(rf"\b{s.split('.')[-1]}\b", src)} == set()
+
+
+def _rows(tmp_path, rows):
+    (tmp_path / "metrics_x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_truncated_jsonl_line_is_skipped_and_reported(tmp_path):
+    shutil.copy(RUN / "metrics_v18.jsonl", tmp_path / "metrics_v18.jsonl")
+    with open(tmp_path / "metrics_v18.jsonl", "a") as f:
+        f.write('{"epoch": 9, "seg_lo')  # crash mid-write
+    run = load_run(tmp_path)
+    assert len(run["rows"]) == 8 and any("metrics_v18.jsonl" in w for w in run["warnings"])
+    assert "metrics_v18.jsonl" in render_md(run, None, diagnose(tmp_path))
+
+
+def test_rerun_epoch_keeps_earlier_counters(tmp_path):
+    (tmp_path / "train.log").write_text(
+        "[train] ep=3/15 batch=1/438 loss=1.0\n  [GRAD-GUARD] ep3: gn=INF (ema=1.0) — skip\n"
+        "[train] ep=3/15 batch=200/438 loss=1.0\n")
+    (tmp_path / "train_resume.log").write_text(
+        "[train] ep=3/15 batch=1/438 loss=1.0\n  [GRAD-GUARD] ep3: gn=INF (ema=1.0) — skip\n"
+        "  EPOCH   3  │  SegLoss=1.0  │  AuxScale=1.00\n    SizeDice small=0.100  med=0.200  large=0.900\n")
+    run = load_run(tmp_path)
+    assert run["epochs"][3]["grad_inf"] == 2
+    assert run["epochs"][3]["size_dice"]["large"] == 0.9
+    assert run["last_log"] == {"epoch": 3, "batch": 200}  # furthest point reached, not last file
+
+
+def test_new_format_full_val_and_signed_values(tmp_path):
+    (tmp_path / "train.log").write_text(
+        "  EPOCH   5  │  SegLoss=1.0  │  AuxScale=1.00\n"
+        "  Aux meta=-0.0010  SupCon=1.2e-05  topo=0.0  struct_et=0.0  frag_et=0.0  ent=0.0  BankDiv=0.0\n"
+        "\n  [FULL-VAL ep=5] sliding-window 39 vols (tta=False)…\n"
+        "  [FULL-VAL] WT/WT  LesDice=0.7000  LesNSD=0.6000  VoxDice=0.8100  HD95=5.7mm  fp_empty=0  fn_miss=0\n")
+    ep = load_run(tmp_path)["epochs"][5]
+    assert ep["full_wt"] == 0.81
+    assert ep["aux"]["meta"] == -0.001 and ep["aux"]["SupCon"] == 1.2e-05
+
+
+def test_naive_timestamp_and_missing_keys_do_not_crash(tmp_path):
+    _rows(tmp_path, [{"epoch": 1, "val_loss": 1.0}, {"epoch": 2, "val_loss": 2.0}, {"seg_loss": 1.0}])
+    (tmp_path / "status_x.json").write_text('{"status": "running", "updated_at": "2026-12-11T14:02:38"}')
+    (tmp_path / "train.log").write_text("")
+    diagnose(tmp_path)  # no KeyError / TypeError
+    assert any("epoch" in w for w in load_run(tmp_path)["warnings"])
+
+
+def test_s08_skips_region_missing_from_nogate(synth, tmp_path):
+    (tmp_path / "train.log").write_text("")
+    nogate = copy.deepcopy(synth)
+    del nogate["regions"]["CC"]
+    nogate["regions"]["WT"]["dice_mean"] += 0.05
+    assert "S08:WT" in _ids(diagnose(tmp_path, scorecard=synth, scorecard_nogate=nogate))
+
+
+def test_l06_fires_on_one_carried_forward_row(tmp_path):
+    (tmp_path / "train.log").write_text("")
+    base = {"hd95_wt": 5.0}
+    _rows(tmp_path, [dict(base, epoch=5, hd95_seconds=70.0), dict(base, epoch=6, hd95_seconds=0)])
+    assert "L06" in _ids(diagnose(tmp_path))
+
+
+def test_l12_ignores_warmup_epochs(tmp_path):
+    (tmp_path / "train.log").write_text("")
+    _rows(tmp_path, [{"epoch": 3, "wt_recall": 0.1}, {"epoch": 4, "wt_recall": 0.80}, {"epoch": 5, "wt_recall": 0.85}])
+    assert "L12" not in _ids(diagnose(tmp_path))
