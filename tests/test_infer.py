@@ -1,0 +1,103 @@
+"""src/infer.py on tiny fake scans with a random-init UNet3D (CPU)."""
+import json
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+from src import infer  # noqa: E402
+
+B = infer.B
+SHAPE = (48, 48, 40)
+
+
+@pytest.fixture
+def small_model(monkeypatch):
+    monkeypatch.setattr(B, "INIT_FILTERS", 8)
+    monkeypatch.setattr(B, "PATCH_SIZE", SHAPE)
+
+
+def _label():
+    lab = torch.zeros(SHAPE, dtype=torch.int64)
+    lab[5:15, 5:15, 5:15] = 2   # 1000 voxels NET
+    lab[30:34, 30:34, 25:29] = 1  # 64 voxels ET
+    return lab
+
+
+def _make(tmp_path, val_ids=("A.pt", "B.pt"), corrupt=()):
+    data = tmp_path / "data"
+    data.mkdir()
+    torch.manual_seed(0)
+    for i, cid in enumerate(("T.pt",) + tuple(val_ids)):
+        if cid in corrupt:
+            (data / cid).write_bytes(b"garbage")
+            continue
+        d = {"image": torch.randn(5, *SHAPE).half(), "label": _label()}
+        if i == 2:
+            d["spacing"] = torch.tensor([1.0, 1.0, 2.0])
+        torch.save(d, data / cid)
+    splits = tmp_path / "splits.json"
+    splits.write_text(json.dumps({"train_ids": ["T.pt"], "val_ids": list(val_ids)}))
+    m = B.UNet3D(f=8, use_sigmoid=B.USE_SIGMOID_HEADS, use_et_branch=B.USE_ET_BRANCH)
+    ckpt = tmp_path / "best.pt"
+    torch.save({"model": m.state_dict(), "epoch": 3, "combined_score": 0.1}, ckpt)
+    return ["--ckpt", str(ckpt), "--splits", str(splits), "--data-dir", str(data),
+            "--out-dir", str(tmp_path / "out"), "--device", "cpu"]
+
+
+def test_writes_npz_and_meta(tmp_path, small_model):
+    assert infer.main(_make(tmp_path)) == 0
+    out = tmp_path / "out"
+    a = np.load(out / "A.npz")
+    for k in ("pred_raw", "pred_post", "gt"):
+        assert a[k].dtype == np.uint8 and a[k].shape == SHAPE
+    assert np.array_equal(a["gt"], _label().numpy())
+    assert a["spacing"].dtype == np.float32 and bool(a["spacing_default"]) is True
+    assert a["soft_mean_in_gt"].dtype == np.float32 and a["soft_mean_in_gt"].shape == (4,)
+    assert np.isfinite(a["soft_mean_in_gt"][:2]).all() and np.isnan(a["soft_mean_in_gt"][2:]).all()
+    assert a["soft_max"].shape == (4,)
+    b = np.load(out / "B.npz")
+    assert bool(b["spacing_default"]) is False and b["spacing"].tolist() == [1.0, 1.0, 2.0]
+    meta = json.loads((out / "meta.json").read_text())
+    assert (meta["ckpt_epoch"], meta["ckpt_combined_score"], meta["n_ok"]) == (3, 0.1, 2)
+    assert (meta["gate"], meta["tta"], meta["failed"]) == ("wt", False, [])
+
+
+def test_failed_case_recorded(tmp_path, small_model):
+    assert infer.main(_make(tmp_path, val_ids=("A.pt", "C.pt"), corrupt=("C.pt",))) == 0
+    meta = json.loads((tmp_path / "out" / "meta.json").read_text())
+    assert [f["id"] for f in meta["failed"]] == ["C"] and meta["n_ok"] == 1
+    assert (tmp_path / "out" / "A.npz").exists()
+
+
+def test_no_gate_flag_sets_global(tmp_path, small_model, monkeypatch):
+    seen, orig = [], B.sliding_window_inference
+
+    def spy(*a, **k):
+        seen.append(B.WT_CONDITIONAL_GATING)
+        return orig(*a, **k)
+
+    monkeypatch.setattr(B, "sliding_window_inference", spy)
+    assert infer.main(_make(tmp_path) + ["--no-gate"]) == 0
+    assert seen == [False, False]
+    assert B.WT_CONDITIONAL_GATING is True  # restored for in-process callers
+    assert json.loads((tmp_path / "out" / "meta.json").read_text())["gate"] == "none"
+
+
+def test_labels_only_skips_model(tmp_path):
+    args = _make(tmp_path)
+    i = args.index("--ckpt")
+    del args[i:i + 2]
+    assert infer.main(args + ["--labels-only", "--split", "all"]) == 0
+    audit = json.loads((tmp_path / "out" / "label_audit.json").read_text())
+    assert sorted(audit) == ["A", "B", "T"]
+    assert audit["A"]["voxels"] == [64, 1000, 0, 0]
+    assert audit["A"]["comp_sizes"] == {"1": [64], "2": [1000], "3": [], "4": []}
+
+
+def test_missing_ckpt_without_labels_only_errors(tmp_path):
+    args = _make(tmp_path)
+    i = args.index("--ckpt")
+    del args[i:i + 2]
+    with pytest.raises(SystemExit):
+        infer.main(args)
