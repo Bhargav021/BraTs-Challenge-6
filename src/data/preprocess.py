@@ -101,13 +101,15 @@ def norm_stats(x64, mask, pct=(0.5, 99.5)):
 
 
 def normalize(x, stats, mask):
-    """Raw (C,...) float16/32/64, numpy or torch -> float32 z-score inside mask, 0 outside. One function for the
-    train patch, whole-volume inference and the container. Upcast first, so f16 storage is the only rounding."""
+    """Raw (C,...) float16/32/64, numpy or torch -> float32 z-score of clamp(x, lo, hi) inside mask; outside it every channel
+    is its air value z(lo) = (lo - mean) / std, not 0 (0 is the head's mean: a 1-2 SD step and a spurious edge ring at the
+    head boundary and at crop padding). One function for the train patch, whole-volume inference and the container.
+    Upcast first, so f16 storage is the only rounding."""
     is_t = torch.is_tensor(x)
     x = torch.as_tensor(x).float()
     lo, hi, mean, std = (torch.as_tensor(np.asarray(stats[k]), dtype=torch.float32).reshape(-1, *[1] * (x.ndim - 1))
                          for k in ("lo", "hi", "mean", "std"))
-    z = (x.clamp(lo, hi) - mean) / std * torch.as_tensor(mask)
+    z = (torch.where(torch.as_tensor(mask), x, lo).clamp(lo, hi) - mean) / std
     return z if is_t else z.numpy()
 
 

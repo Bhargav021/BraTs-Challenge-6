@@ -272,20 +272,48 @@ def test_norm_stats_inside_mask_from_percentiles():
         assert np.allclose([st["lo"][c], st["hi"][c], st["mean"][c], st["std"][c]], [lo, hi, cl.mean(), cl.std()])
 
 
-def test_normalize_zero_mean_unit_std_in_mask_zero_outside():
+def test_normalize_zero_mean_unit_std_in_mask_air_outside():
     x, mask = _volume()
     st = pp.norm_stats(x, mask)
     z16 = pp.normalize(x.astype(np.float16), st, mask)
     z32 = pp.normalize(x.astype(np.float32), st, mask)
     assert z16.dtype == z32.dtype == np.float32
-    assert not z16[:, ~mask].any() and not z32[:, ~mask].any()
     assert np.allclose(z32[:, mask].mean(1), 0, atol=1e-3) and np.allclose(z32[:, mask].std(1), 1, atol=1e-3)
     assert np.abs(z16 - z32).max() < 0.01
     lo, hi, mu, sd = (st[k].reshape(4, 1, 1, 1) for k in ("lo", "hi", "mean", "std"))
-    ref = (np.clip(x.astype(np.float32).astype(np.float64), lo, hi) - mu) / sd * mask
+    zlo = ((lo - mu) / sd).astype(np.float32)  # outside the head = this channel's air value, not 0 (= the head's mean)
+    for z in (z16, z32):
+        assert np.abs(z[:, ~mask] - np.broadcast_to(zlo, z.shape)[:, ~mask]).max() < 1e-6 and (zlo < 0).all()
+    ref = np.where(mask, (np.clip(x.astype(np.float32).astype(np.float64), lo, hi) - mu) / sd, (lo - mu) / sd)
     assert np.abs(z32 - ref).max() < 1e-4  # f32 in -> no hidden f16 rounding
     t = pp.normalize(torch.from_numpy(x.astype(np.float16)), st, torch.from_numpy(mask))  # torch in -> torch out
     assert t.dtype == torch.float32 and np.array_equal(t.numpy(), z16)
+
+
+def test_normalize_background_continuous():
+    x, mask = _volume()
+    x[:, 10, 11, 9:14] = 0  # raw 0 inside the mask, <= lo -> clamps to lo
+    st = pp.norm_stats(x, mask)
+    z = pp.normalize(x, st, mask)
+    lo, mu, sd = (st[k].astype(np.float32) for k in ("lo", "mean", "std"))
+    zlo = (lo - mu) / sd  # f32 like normalize -> bitwise equal
+    assert mask[10, 11, 9:14].all() and (st["lo"] > 0).all()
+    for c in range(4):
+        assert (z[c, 10, 11, 9:14] == zlo[c]).all() and (z[c, ~mask] == zlo[c]).all()
+
+
+def test_normalize_padding_consistent():
+    x, mask = _volume()
+    st = pp.norm_stats(x, mask)
+    pad = [(0, 0)] + [(5, 5)] * 3  # patch extends past the crop: raw 0, mask False
+    z = pp.normalize(np.pad(x, pad), st, np.pad(mask, pad[1:]))
+    lo, mu, sd = (st[k].astype(np.float32) for k in ("lo", "mean", "std"))
+    zlo = (lo - mu) / sd  # f32 like normalize -> bitwise equal
+    ring = np.ones(z.shape[1:], bool)
+    ring[5:-5, 5:-5, 5:-5] = False
+    for c in range(4):
+        assert (z[c][ring] == zlo[c]).all()
+        assert np.array_equal(z[c, 5:-5, 5:-5, 5:-5], pp.normalize(x, st, mask)[c])  # crop interior unchanged
 
 
 # ---------------------------------------------------------------- loader
