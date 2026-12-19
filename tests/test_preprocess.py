@@ -543,6 +543,15 @@ def test_main_logs_air_count_and_clean_case_has_no_air(tmp_path):
     assert lines[ids[0]].endswith("MB air 24") and " air" not in lines[ids[1]]
 
 
+def test_mixed_near_and_far_air_labels_raise(tmp_path):
+    raw, out = _raw(tmp_path)
+    both = np.zeros(SHAPE, bool)
+    both[AIR] = both[NEAR] = True  # a stray blob >= 2 voxels clear, plus one label touching the mask: real tumour may be truncated
+    d, _ = make_case(raw, edit=(both, 2))
+    r = pp.run_case(d, "train", CFG, out, True, {})
+    assert r["status"].startswith("failed:ValueError") and "25 label voxels outside" in r["status"] and not list(out.rglob("*.pt*"))
+
+
 def test_label_count_mismatch_is_a_failure(tmp_path, monkeypatch):
     raw, out = _raw(tmp_path)
     d, _ = make_case(raw)
