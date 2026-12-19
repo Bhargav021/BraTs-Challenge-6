@@ -101,8 +101,40 @@ def test_gate_rule():
         ("ED_vs_ring", "z", .80, .80), ("ED_vs_ring", "clahe", .83, .80),  # median +0.03: pass
         ("ET_vs_NETCC", "z", .70, .70), ("ET_vs_NETCC", "clahe", .71, .715))]  # +0.01, +0.015: dismiss
     g = px.gate(rows)
-    assert g["A2"][0] == "pass" and g["A3"][0] == "dismiss"
+    assert g["A2"][0] == "pass (median-only)" and g["A3"][0] == "dismiss"
     assert g["A2"][1:] == pytest.approx((0.03, 0.0)) and g["A3"][1:] == pytest.approx((0.01, 0.015))
+
+
+@pytest.mark.parametrize("dm,dp,want", [(0.03, 0.03, "pass"), (-0.008, 0.042, "pass (pooled-only)"),
+                                        (0.03, 0.0, "pass (median-only)"), (0.01, 0.015, "dismiss"),
+                                        (0.02, -1, "pass (median-only)"), (-1, 0.02, "pass (pooled-only)")])  # thr is inclusive
+def test_gate_verdict_label(dm, dp, want):
+    assert px.gate_verdict(dm, dp) == want
+
+
+def test_max_vox_none_pools_every_voxel(tmp_path):
+    ids = _cases(tmp_path, 1, False)  # one case: pooling every voxel is exactly its per-case AUC
+    cap, full = (px.class_auc(ids, "z", tmp_path, "ED_vs_ring", max_vox=m) for m in (100, None))
+    assert full["pooled"] == full["pooled_all"] == full["per_case"][ids[0]]
+    assert cap["pooled_all"] == full["pooled_all"] and cap["pooled"] != full["pooled"]  # the cap only moves `pooled`
+    assert full["mean"] == pytest.approx(np.mean(list(full["per_case"].values())))
+
+
+def test_proxy_rows_frac_clahe_better(tmp_path):
+    rng = np.random.default_rng(2)
+    for k in range(4):  # case 3: only the base t2f separates ED; cases 0-2: only the sidecar t2f does
+        lab = _label()
+        cl = rng.random((2, *SH))
+        x = _signal(rng, lab, False)
+        if k == 3:
+            x[MODS.index("t2f")] += 5 * (lab == 4)
+        else:
+            cl[0] += 5 * (lab == 4)
+        _write(tmp_path, f"c{k}", x, lab, cl)
+    rows = {(r["task"], r["variant"]): r for r in px.proxy_rows([f"c{k}" for k in range(4)], tmp_path, workers=1)}
+    assert rows["ED_vs_ring", "clahe"]["frac_clahe_better"] == 0.75
+    assert np.isnan(rows["ED_vs_ring", "z"]["frac_clahe_better"])
+    assert {"mean", "pooled", "pooled_all"} <= set(rows["ED_vs_ring", "z"])
 
 
 def test_ed_cases_first_five_sorted_with_more_than_1000_ed(tmp_path):

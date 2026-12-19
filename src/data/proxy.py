@@ -40,21 +40,23 @@ def _case_auc(job):
     p = np.isin(lab, pos)
     n = ring(lab, mask) if neg == "ring" else np.isin(lab, neg)
     if min(p.sum(), n.sum()) < MIN_VOX:
-        return cid, None, None, None
+        return (cid, None, None, None, None, None)
     if variant == "z":
         i = c["meta"]["modalities"].index(mod)
     else:  # sidecar channels follow the 4 base ones, in the sidecar's own order
         i = len(c["meta"]["modalities"]) + list(torch.load(cp, mmap=True, weights_only=False)["mods"]).index(mod)
     z = pp.normalize(c["image"][i:i + 1].numpy(), {k: v[i:i + 1] for k, v in c["stats"].items()}, mask)[0]
     rng = np.random.default_rng(seed)  # per case, so the draw does not depend on the worker count
-    pick = lambda v: v if len(v) <= max_vox else rng.choice(v, max_vox, replace=False)
-    return cid, auc(z[p], z[n]), pick(z[p]), pick(z[n])
+    pick = lambda v: v if max_vox is None or len(v) <= max_vox else rng.choice(v, max_vox, replace=False)
+    zp, zn = z[p], z[n]
+    return cid, auc(zp, zn), zp, zn, pick(zp), pick(zn)  # all voxels (pooled_all) and the capped draw (pooled)
 
 
 def class_auc(ids, variant, cache_root, task, max_vox=5000, seed=0, workers=1):
     """variant 'z': normalize of the base channel; 'clahe': normalize of the sidecar channel with the sidecar's own stats.
-    -> dict(n, median per-case AUC, pooled AUC, per_case {id: auc}, skipped [ids]). A case counts only if both classes have
-    >= MIN_VOX voxels. Pooled: <= max_vox random voxels per class per case, one AUC over all of them."""
+    -> dict(n, median / mean per-case AUC, pooled, pooled_all, per_case {id: auc}, skipped [ids]). A case counts only if both
+    classes have >= MIN_VOX voxels. pooled: <= max_vox random voxels per class per case (None: no cap), one AUC over all of
+    them; pooled_all: the same with every voxel. `pooled` moves with the cap, `pooled_all` and the per-case AUCs do not."""
     jobs = [(cid, variant, str(cache_root), task, max_vox, [seed, k]) for k, cid in enumerate(ids)]
     if workers > 1:  # spawn: this process has torch threads, fork after them can deadlock
         with multiprocessing.get_context("spawn").Pool(workers, torch.set_num_threads, (1,)) as pool:
@@ -65,28 +67,39 @@ def class_auc(ids, variant, cache_root, task, max_vox=5000, seed=0, workers=1):
     if not ok:
         raise ValueError(f"{task}: no case has >= {MIN_VOX} voxels in both classes")
     per = {r[0]: r[1] for r in ok}
-    return dict(n=len(ok), median=float(np.median(list(per.values()))), per_case=per,
-                pooled=auc(np.concatenate([r[2] for r in ok]), np.concatenate([r[3] for r in ok])),
-                skipped=[r[0] for r in res if r[1] is None])
+    cat = lambda i: np.concatenate([r[i] for r in ok])
+    return dict(n=len(ok), median=float(np.median(list(per.values()))), mean=float(np.mean(list(per.values()))), per_case=per,
+                pooled=auc(cat(4), cat(5)), pooled_all=auc(cat(2), cat(3)), skipped=[r[0] for r in res if r[1] is None])
 
 
 def proxy_rows(ids, cache_root, workers=6):
-    """The five (task, variant) runs -> [dict(task, variant, n, median, pooled)]."""
-    out = []
-    for task, v in ROWS:
+    """The five (task, variant) runs -> [dict(task, variant, n, median, mean, pooled, pooled_all, frac_clahe_better)].
+    frac_clahe_better: share of cases whose clahe per-case AUC > the z one (clahe rows; nan on z rows)."""
+    out, z = [], {}
+    for task, v in ROWS:  # ROWS lists z before clahe for each task
         r = class_auc(ids, v, cache_root, task, workers=workers)
-        out.append(dict(task=task, variant=v, n=r["n"], median=r["median"], pooled=r["pooled"]))
+        z[task] = r["per_case"] if v == "z" else z[task]
+        frac = np.mean([a > z[task][k] for k, a in r["per_case"].items()]) if v == "clahe" else np.nan
+        out.append(dict(task=task, variant=v, n=r["n"], median=r["median"], mean=r["mean"], pooled=r["pooled"],
+                        pooled_all=r["pooled_all"], frac_clahe_better=float(frac)))
     return out
+
+
+def gate_verdict(d_median, d_pooled, thr=0.02):
+    """clahe - z >= thr in both the median and the pooled AUC: 'pass'; in one only: 'pass (median-only)' / 'pass (pooled-only)';
+    else 'dismiss'. A pooled-only pass is a cross-case effect (it moves with the voxel cap), not within-case separability."""
+    m, p = d_median >= thr, d_pooled >= thr
+    return "pass" if m and p else "pass (median-only)" if m else "pass (pooled-only)" if p else "dismiss"
 
 
 def gate(rows, thr=0.02):
     """A2 (clahe t2f, ED_vs_ring) and A3 (clahe t1c, ET_vs_NETCC) pass if clahe - z >= thr in the median per-case OR the
-    pooled AUC, else dismiss. -> {arm: (verdict, d_median, d_pooled)}."""
+    pooled AUC (cap 5000), else dismiss; the label says which branch. -> {arm: (gate_verdict, d_median, d_pooled)}."""
     r = {(x["task"], x["variant"]): x for x in rows}
     out = {}
     for arm, task in (("A2", "ED_vs_ring"), ("A3", "ET_vs_NETCC")):
         dm, dp = (r[task, "clahe"][k] - r[task, "z"][k] for k in ("median", "pooled"))
-        out[arm] = ("pass" if max(dm, dp) >= thr else "dismiss", dm, dp)
+        out[arm] = (gate_verdict(dm, dp, thr), dm, dp)
     return out
 
 
