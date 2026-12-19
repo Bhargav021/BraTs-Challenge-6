@@ -1,5 +1,6 @@
 """Cache v2 build + native inverse (ADR-001). Synthetic LPS NIfTI volumes; one real-case check."""
 import csv
+import fcntl
 import hashlib
 import json
 from pathlib import Path
@@ -532,6 +533,58 @@ def test_main_isolates_failures_merges_manifest_and_rerun_skips(tmp_path):
     assert pp.main(["--config", cf, "--split", "train", "--workers", "2"]) == 0
     rows = _rows(out)
     assert [r["status"] for r in rows.values()] == ["ok"] * 3 and rows[ids[0]] == first and rows[ids[1]]["out_md5"]
+
+
+def test_train_case_without_seg_fails_and_exit_is_nonzero(tmp_path):
+    raw, out = _raw(tmp_path)
+    d, _ = make_case(raw, with_seg=False)  # e.g. a transient ENOENT on the Drive mount: must not become an unlabelled "ok" case
+    r = pp.run_case(d, "train", CFG, out, True, {})
+    assert r["status"].startswith("failed:") and "seg" in r["status"] and not list(out.rglob("*.pt*"))
+    assert pp.main(["--config", _cfg_file(tmp_path, raw, out), "--split", "train", "--workers", "1"]) == 1
+    assert _rows(out)[CID]["status"].startswith("failed:") and not list(out.rglob("*.pt*"))
+
+
+def _write_rows(out, rows):
+    with open(out / "manifest.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, pp.COLS, restval="")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def test_main_rebuilds_cases_without_a_complete_ok_row(tmp_path):
+    raw, out = _raw(tmp_path)
+    make_case(raw)
+    args = ["--config", _cfg_file(tmp_path, raw, out), "--split", "train", "--workers", "1"]
+    assert pp.main(args) == 0
+    good = _rows(out)[CID]
+    # (a) a worker wrote the files but main died before saving the row: files fresh, no row
+    _write_rows(out, [])
+    assert pp.main(args) == 0
+    r = _rows(out)[CID]
+    assert r["status"] == "ok" and r["sec_base"] and r["sec_clahe"] and r["roundtrip_ok"] == "True"  # rebuilt, full row
+    assert {k: r[k] for k in ("out_md5", "out_md5_clahe", "label_counts", "src_md5", "bbox")} == \
+        {k: good[k] for k in ("out_md5", "out_md5_clahe", "label_counts", "src_md5", "bbox")}
+    # (b) an ok row that never recorded its sidecar (e.g. a --no-clahe row) does not vouch for a sidecar that is on disk
+    _write_rows(out, [{**r, "out_md5_clahe": "", "sec_clahe": ""}])
+    assert pp.main(args) == 0
+    assert _rows(out)[CID]["sec_clahe"] and _rows(out)[CID]["out_md5_clahe"] == good["out_md5_clahe"]
+    # (c) an ok, complete row + fresh files is still skipped: row untouched
+    before = _rows(out)[CID]
+    assert pp.main(args) == 0 and _rows(out)[CID] == before
+
+
+def test_main_refuses_a_second_run_while_the_lock_is_held(tmp_path):
+    raw, out = _raw(tmp_path)
+    make_case(raw)
+    out.mkdir()
+    args = ["--config", _cfg_file(tmp_path, raw, out), "--split", "train", "--workers", "1"]
+    with open(out / ".build.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another build is running on this out_root
+        with pytest.raises(SystemExit, match="another build") as e:
+            pp.main(args)
+        assert e.value.code and not (out / "manifest.csv").exists()  # a message code = exit status 1; nothing was touched
+    assert pp.main(args) == 0  # lock released with the file: the next run proceeds
+    assert pp.main(args) == 0  # and releases its own
 
 
 def test_main_unknown_id_is_an_error(tmp_path):

@@ -1,6 +1,7 @@
 """Cache v2 build + native inverse (ADR-001). Raw BraTS NIfTI -> RAS float16 cache; to_native maps back."""
 import argparse
 import csv
+import fcntl
 import hashlib
 import importlib.metadata as md
 import json
@@ -258,22 +259,24 @@ def _fresh(path, version, want, base):
         return False
 
 
-def run_case(case_dir, split, cfg, out, clahe, stamp):
+def run_case(case_dir, split, cfg, out, clahe, stamp, force=False):
     """Build one case's base (+ CLAHE sidecar) files under `out`; returns its manifest row. Fresh files (same version and
-    cfg_hash) are not rewritten; if both are fresh the row is just {case_id, split}. Never raises: a failure is a row with
-    status 'failed:<reason>' plus the traceback under 'tb'."""
+    cfg_hash) are not rewritten unless `force`; if both are fresh the row is just {case_id, split}. Never raises: a failure
+    is a row with status 'failed:<reason>' plus the traceback under 'tb'."""
     case_dir, out = Path(case_dir), Path(out)
     cid = case_dir.name
     row = dict(case_id=cid, split=split)
     bp, cp = out / "base" / f"{cid}.pt", out / "clahe" / f"{cid}.pt"
-    need_b = not _fresh(bp, cfg["version"], cfg_hash(cfg), True)
-    need_c = clahe and not _fresh(cp, cfg["version"], clahe_cfg_hash(cfg), False)
+    need_b = force or not _fresh(bp, cfg["version"], cfg_hash(cfg), True)
+    need_c = clahe and (force or not _fresh(cp, cfg["version"], clahe_cfg_hash(cfg), False))
     if not (need_b or need_c):
         return row
     try:
         t0 = time.perf_counter()
         raw = load_raw(case_dir, cfg["modalities"])
         case = build_case(case_dir, cfg, raw)
+        if split == "train" and case["label"] is None:  # load_raw treats a missing seg as a val case; a train case must have one
+            raise ValueError(f"{cid}: train case has no seg file")
         meta, mask, img = case["meta"], case["mask"].numpy(), case["image"].numpy()
         raw64 = raw[0][(slice(None), *(slice(*b) for b in meta["bbox"]))]  # the float64 the f16 image was rounded from
         bg = ~mask
@@ -329,6 +332,15 @@ def main(argv=None):
         ap.error(f"ids not found in {root}: {sorted(bad)}")
     cases = [d for d in cases if not a.ids or d.name in a.ids]
     out.mkdir(parents=True, exist_ok=True)
+    with open(out / ".build.lock", "w") as lock:  # flock held for the whole run (the manifest merge assumes one writer)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"another build is running on {out} ({lock.name} is locked); wait for it to finish")
+        return _build(a, cfg, cases, out)
+
+
+def _build(a, cfg, cases, out):
     git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True)
     stamp = dict(lib_versions=" ".join(f"{p}={md.version(p)}" for p in ("numpy", "scipy", "scikit-image", "nibabel", "torch")),
                  git_hash=git.stdout.strip())
@@ -337,12 +349,15 @@ def main(argv=None):
     if mp.exists():
         with open(mp, newline="") as f:
             rows = {r["case_id"]: r for r in csv.DictReader(f)}
+    # the manifest decides what is skipped: only a complete ok row (sidecar md5 recorded unless --no-clahe) AND fresh files
+    # skip a case; anything else is rebuilt (atomic overwrite), so a file written by a worker whose row was lost heals
+    redo = {d.name for d in cases if rows.get(d.name, {}).get("status") != "ok" or not (a.no_clahe or rows[d.name].get("out_md5_clahe"))}
     _log(out, f"build {a.split}: {len(cases)} cases, {a.workers} workers, clahe={not a.no_clahe}, cfg_hash {cfg_hash(cfg)[:8]}")
     n_bad = 0
     # spawn, not fork: this process has torch loaded (threads), and fork-after-threads can deadlock
     with ProcessPoolExecutor(a.workers, mp_context=multiprocessing.get_context("spawn"),
                              initializer=torch.set_num_threads, initargs=(1,)) as ex:
-        futs = {ex.submit(run_case, d, a.split, cfg, out, not a.no_clahe, stamp): d.name for d in cases}
+        futs = {ex.submit(run_case, d, a.split, cfg, out, not a.no_clahe, stamp, d.name in redo): d.name for d in cases}
         for f in as_completed(futs):
             try:
                 r = f.result()
