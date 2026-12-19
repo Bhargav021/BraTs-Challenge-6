@@ -31,8 +31,7 @@ Spacing and geometry (cache v2, ADR-001):
   equals the raw seg in 261/261 cases. Flips and the bbox crop keep lesion connectivity, so
   lesion-wise Dice and NSD in cache space equal the native scores.
 - Cache-space scoring uses the cleaned label (11 cases had stray air labels, 148 voxels in all).
-  Official scoring uses the raw GT. Case 00116 (val, 32 NET voxels in air) would count one
-  lesion the model cannot find. State this next to any val score that includes it.
+  Under the repo scorer (min lesion 50 mm3) the 32 mm3 air block in 00116 is dropped as tiny, so cache-space and raw-GT scores match. A gap exists only if the 2025 official scorer keeps lesions under 50 mm3 (unconfirmed; see the 2026-12-13 scorer item).
 
 Loss guidance:
 - Start with Dice + cross-entropy (the nnU-Net default) as the baseline. Do not skip it

@@ -33,7 +33,8 @@ Target layout (not yet built — see "Current state" below):
 
 ### Current state (2026-12-19)
 - **Data path: built (cache v2, ADR-001).** `src/data/preprocess.py` builds the cache and holds
-  `load_case`, `normalize`, `grad_mag`, `to_native` and `write_nifti`. `src/data/proxy.py` is the
+  `load_case(base_path, clahe_path=None, clahe_mods=None)`, `normalize`, `grad_mag`, `to_native` and
+  `write_nifti`. A3 loads only CLAHE(t1c): pass `clahe_mods=["t1c"]`; None appends every sidecar channel (t2f, t1c). `src/data/proxy.py` is the
   CLAHE proxy. The cache is verified (352/352 cases ok, 261/261 exact round trips to the raw seg).
   It lives in `/home/bhargav/BraTS2025/cache_v2/` and on Drive in `MyDrive/cache_v2/` (23 GB).
   Every new run reads cache v2. The legacy caches A, B and C never mix with it.

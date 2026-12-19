@@ -28,7 +28,8 @@ Then verify, with actual runs and pasted output:
 
 Container pipeline (cache v2, ADR-001), per test case:
 1. Run `build_case(case_dir, cfg)` on the test NIfTI with no label. Use `configs/cache_v2.yaml`.
-   Assert the container's `cfg_hash(cfg)` equals the training cache's (f9fb54f8 for v2.0).
+   Assert the container's `cfg_hash(cfg)` equals `meta["cfg_hash"]` of the training cache. Compare the
+   full 40-character sha1 (it starts with f9fb54f8), never the 8-character prefix.
 2. Normalise once with `normalize(x, stats, mask)`. Pad RAW with 0 and the mask with False first.
    Never pad z with 0. CLAHE arms also run `clahe_channels`. `grad_mag` runs inside the model.
 3. Run sliding-window inference and take the argmax as uint8.

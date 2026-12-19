@@ -48,7 +48,7 @@ Spec: `/home/bhargav/BraTS2025/BraTS/docs/ADR-001-preprocessing-cache-v2.md`. Pl
   Never call `nnunet_normalization` on v2 data and never z-score a second time.
   Pad RAW with 0 and the mask with False, then normalise. Never pad z with 0.
 - Intensity augmentation (gamma, bias) touches the base channels only. The CLAHE arms keep it on
-  (the proxy min correlation is 0.9521, a thin margin). Spatial augmentation touches all channels.
+  (the proxy min correlation is 0.9521 on n=5 cases, a thin margin). Spatial augmentation touches all channels.
 - Keep GradScaler on. Count skipped steps in `n_grad_skip`. Decision 14 of the ADR has the full
   dtype and AMP policy.
 - Do not train on a legacy cache and a v2 cache in one run, or compare a v2 run to v18 as if only

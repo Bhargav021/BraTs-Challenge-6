@@ -44,8 +44,8 @@ Spec: `/home/bhargav/BraTS2025/BraTS/docs/ADR-001-preprocessing-cache-v2.md`. Da
 
 Layout guard:
 - Guard on `meta["version"] == "v2.0"` and `meta["layout"] == "RAS"`, never on array shape.
-  `load_case(base_path, clahe_path)` already raises if the sidecar version, layout, bbox or
-  shape differ from the base.
+  `load_case(base_path, clahe_path=None, clahe_mods=None)` already raises if the sidecar version,
+  layout, bbox or shape differ from the base. A3 loads only CLAHE(t1c): pass `clahe_mods=["t1c"]`; None appends every sidecar channel (t2f, t1c).
 - `Evals/src/infer.py` guards by shape today (`TRAIN_HW = (240, 155)`), so it rejects every
   v2 file. Its v2 reader must use the meta guard above.
 - Never score v2 predictions against a legacy cache label, or the reverse.
@@ -69,8 +69,7 @@ Facts (checked 2026-12-19):
 - Air labels: 11 cases had stray label blocks in air (148 voxels in all). The cache label has them
   cleared, and `meta["air_labels"]` records them. Use `meta.get("air_labels")`, because the 250 train cases built at 588223a lack the key.
 - 00116 is in the 39 val cases and has 32 NET voxels in air. Cache-space scoring uses the cleaned
-  label. Official scoring uses the raw GT and counts one lesion the model cannot find.
-  State this next to any val score that includes 00116.
+  label. Under the repo scorer (min lesion 50 mm3) the 32 mm3 air block in 00116 is dropped as tiny, so cache-space and raw-GT scores match. A gap exists only if the 2025 official scorer keeps lesions under 50 mm3 (unconfirmed; see the 2026-12-13 scorer item).
 - Val cases 00281 and 00287 have TCIA source defects (tilt, FOV truncation). The cache stores
   them faithfully. Report them as outliers, not as pipeline bugs.
 

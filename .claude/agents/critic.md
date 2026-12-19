@@ -39,8 +39,8 @@ Checklist, run every item and report pass/fail with the file and line as evidenc
     paths, run configs and Kaggle dataset names.
 12. **One z-score.** `normalize` runs once per patch or volume. `nnunet_normalization` or a second
     z-score on v2 data is CRITICAL. Padding is done on raw values and the mask, not on z.
-13. **Air-label case 00116 (val).** Does any val score that includes it say whether it used the
-    cleaned cache label or the raw GT? Official scoring uses the raw GT.
+13. **Air-label case 00116 (val).** Does any val score claim a gap between cache-space and raw-GT
+    scoring for it? Under the repo scorer (min lesion 50 mm3) the 32 mm3 air block in 00116 is dropped as tiny, so cache-space and raw-GT scores match. A gap exists only if the 2025 official scorer keeps lesions under 50 mm3 (unconfirmed; see the 2026-12-13 scorer item).
 
 Output: a numbered findings list, each tagged CRITICAL / WARNING / OK, with evidence.
 End with one sentence: "I would / would not trust this number, because ___."

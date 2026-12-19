@@ -56,8 +56,8 @@ keys `cache_v2_base` and `cache_v2_clahe`. Every new run reads cache v2.
   built at commit 588223a lack the key).
 - CLAHE sidecar `.pt`: float16 `(2, X, Y, Z)` in [0, 1], mods `[t2f, t1c]`, its own
   `stats`, and the same `bbox` as the base.
-- Load both through `load_case(base_path, clahe_path=None)`. It raises if the version,
-  layout, bbox or shape differ between base and sidecar.
+- Load both through `load_case(base_path, clahe_path=None, clahe_mods=None)`. It raises if the
+  version, layout, bbox or shape differ between base and sidecar. A3 loads only CLAHE(t1c): pass `clahe_mods=["t1c"]`; None appends every sidecar channel (t2f, t1c).
 
 **Build steps**
 1. Raw NIfTI to RAS with `nib.as_closest_canonical`. No resampling: assert 1 mm.
@@ -108,15 +108,15 @@ keys `cache_v2_base` and `cache_v2_clahe`. Every new run reads cache v2.
 - All 11 are status ok and in cache v2. 10 are in the 220 train ids and 00116 is in the 39 val ids.
   The air-label clearing and the meta record are the only special treatment. Mask, crop, stats
   and CLAHE are identical to every other case.
-- 00116 (32 NET voxels) is in val. Cache-space scoring uses the cleaned label. Official scoring
-  uses the raw GT and would count one lesion the model cannot find.
+- 00116 (32 NET voxels) is in val. Cache-space scoring uses the cleaned label. Under the repo scorer (min lesion 50 mm3) the 32 mm3 air block in 00116 is dropped as tiny, so cache-space and raw-GT scores match. A gap exists only if the 2025 official scorer keeps lesions under 50 mm3 (unconfirmed; see the 2026-12-13 scorer item).
 
 **Verified facts**
 - Round trip: `to_native(label, meta, restore_air=True)` equals the raw seg in 261/261 cases.
 - Per-class counts: raw = cache + air in 261/261 cases. Raw class totals 1-4:
   1,536,278 / 10,232,231 / 661,427 / 1,438,285. Class 3 (CC) has 661,427 voxels in 108 cases.
 - Raw NIfTI (header scan of 1669 files): every image is (240, 240, 155), 1 mm, float64, LPS affine
-  `diag(-1,-1,1)` with y offset 239. Raw intensities: minimum 0, maximum 8346.
+  `diag(-1,-1,1)` with y offset 239.
+- Raw intensities (11 cases read in full): minimum 0, maximum 8346.
 - The background is not always exactly 0: 00014 t1n and t2w have about 5% zero voxels, and 00084 t1c
   has 4.3%. A `!= 0` mask would include air there, which is why the head mask exists.
 - Zero sform: 159 of 261 train seg files have `sform_code 0`. The sform is all zeros and the qform
@@ -137,8 +137,8 @@ keys `cache_v2_base` and `cache_v2_clahe`. Every new run reads cache v2.
 - A3, CLAHE(t1c), ET vs NET∪CC, n=143: **weak pass**. The gain is cross-case calibration (pooled
   Δ +0.042, CI [+0.029, +0.054]). Within-case Δ is −0.001 (p = 0.85). It is the lowest-priority arm.
 - CC vs NET on z(t2w), n=67: median AUC 0.931, pooled 0.866. T2W and T1N get no CLAHE.
-- Augmentation invariance: the minimum correlation is 0.9521 (00003, gamma 1.5, t2f) and bias is
-  at least 0.994. Since 0.9521 is at least 0.95, the CLAHE arms keep gamma/bias augmentation on.
+- Augmentation invariance (n=5 cases): the minimum correlation is 0.9521 (00003, gamma 1.5, t2f) and
+  bias is at least 0.993. Since 0.9521 is at least 0.95, the CLAHE arms keep gamma/bias augmentation on.
   The margin is thin.
 - Run order: A0 (base, 4 channels) → A1 (+grad t2f, t1c) → A3 (+clahe t1c), optional and last.
   A2 is dropped.

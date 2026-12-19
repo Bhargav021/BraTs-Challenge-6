@@ -77,8 +77,7 @@ $PY -m src.metrics.evaluate --pred-dir $OUT/preds_nogate --out-dir $OUT/nogate
 cp $OUT/preds/meta.json $OUT/meta.json
 ```
 
-Cache v2 scoring note: scores use the cleaned cache label. Case 00116 (val) has 32 NET voxels
-in air that official scoring counts. Say so in the report when the run includes 00116.
+Cache v2 scoring note: scores use the cleaned cache label. Under the repo scorer (min lesion 50 mm3) the 32 mm3 air block in 00116 is dropped as tiny, so cache-space and raw-GT scores match. A gap exists only if the 2025 official scorer keeps lesions under 50 mm3 (unconfirmed; see the 2026-12-13 scorer item).
 
 ## 6. Diagnose
 
