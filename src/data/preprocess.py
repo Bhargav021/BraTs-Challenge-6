@@ -1,6 +1,18 @@
 """Cache v2 build + native inverse (ADR-001). Raw BraTS NIfTI -> RAS float16 cache; to_native maps back."""
+import argparse
+import csv
 import hashlib
+import importlib.metadata as md
+import json
 import math
+import multiprocessing
+import os
+import resource
+import subprocess
+import sys
+import time
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import nibabel as nib
@@ -113,9 +125,10 @@ def clahe_cfg_hash(cfg):
     return _sha1({"clahe": cfg["clahe"], "base": cfg_hash(cfg)})
 
 
-def build_case(case_dir, cfg):
-    """Raw case dir -> {image f16 (4,x,y,z), label u8 | None, mask bool, meta}, cropped to the head-mask bbox."""
-    img, seg, hdr = load_raw(case_dir, cfg["modalities"])
+def build_case(case_dir, cfg, raw=None):
+    """Raw case dir -> {image f16 (4,x,y,z), label u8 | None, mask bool, meta}, cropped to the head-mask bbox.
+    `raw`: the load_raw(case_dir) result if the caller already holds it (the CLI reuses its float64 for CLAHE)."""
+    img, seg, hdr = raw or load_raw(case_dir, cfg["modalities"])
     mask = head_mask(img, cfg["head_mask"]["dilate"])
     if seg is not None and (n := int((seg[~mask] > 0).sum())):
         raise ValueError(f"{hdr['case_id']}: {n} label voxels outside the head mask")
@@ -133,8 +146,10 @@ def build_case(case_dir, cfg):
                 mask=torch.from_numpy(np.ascontiguousarray(mask)), meta=meta)
 
 
-def clahe_channels(case, cfg):
-    """Case from build_case -> CLAHE sidecar dict (load_case format). Per cfg['clahe']['mods']: raw channel clipped to its
+def clahe_channels(case, cfg, raw=None):
+    """Case from build_case -> CLAHE sidecar dict (load_case format). `raw`: the same crop of the float64 raw (C,x,y,z), so
+    CLAHE never sees float16-rounded input (that differs by up to 2e-2); default is the stored float16 image.
+    Per cfg['clahe']['mods']: raw channel clipped to its
     [lo, hi] (the case's p0.5/p99.5) and rescaled to [0,1] (CLAHE's input domain, not the net input), zeroed outside the
     mask, 3D equalize_adapthist, zeroed outside again. Stats come from the float64 output; storage is float16 [0,1]."""
     c, meta, m = cfg["clahe"], case["meta"], case["mask"].numpy()
@@ -142,11 +157,11 @@ def clahe_channels(case, cfg):
     for mod in c["mods"]:
         i, st = meta["modalities"].index(mod), meta["norm_stats"]
         lo, hi = st["lo"][i], st["hi"][i]
-        x = (np.clip(case["image"][i].numpy().astype(np.float64), lo, hi) - lo) / (hi - lo) * m
+        x = (np.clip((case["image"].numpy() if raw is None else raw)[i].astype(np.float64), lo, hi) - lo) / (hi - lo) * m
         out.append(equalize_adapthist(x, kernel_size=c["kernel_size"], clip_limit=c["clip_limit"], nbins=c["nbins"]) * m)
     y = np.stack(out)
     return dict(clahe=torch.from_numpy(y.astype(np.float16)), mods=list(c["mods"]), params=dict(c), bbox=meta["bbox"],
-                version=meta["version"], stats=norm_stats(y, m, cfg["norm"]["percentiles"]), cfg_hash=clahe_cfg_hash(cfg))
+                version=meta["version"], layout=meta["layout"], stats=norm_stats(y, m, cfg["norm"]["percentiles"]), cfg_hash=clahe_cfg_hash(cfg))
 
 
 def grad_mag(x, sigma=1.0):
@@ -199,8 +214,7 @@ def load_case(base_path, clahe_path=None):
     meta, image, stats = b["meta"], b["image"], dict(b["meta"]["norm_stats"])
     if clahe_path is not None:
         c = torch.load(clahe_path, weights_only=False)
-        # ponytail: sidecar format (Task 2) has no layout key, so layout is only checked if present
-        if (c["version"], c.get("layout", LAYOUT)) != (meta["version"], meta["layout"]):
+        if (c["version"], c["layout"]) != (meta["version"], meta["layout"]):
             raise ValueError(f"sidecar version/layout {c['version']} != base {meta['version']}")
         if tuple(map(tuple, c["bbox"])) != tuple(map(tuple, meta["bbox"])):
             raise ValueError(f"sidecar bbox {c['bbox']} != base {meta['bbox']}")
@@ -209,3 +223,149 @@ def load_case(base_path, clahe_path=None):
         image = torch.cat([image, torch.as_tensor(c["clahe"])])
         stats = {k: np.concatenate([stats[k], c["stats"][k]]) for k in stats}
     return dict(image=image, label=b["label"], mask=b["mask"], stats=stats, meta=meta)
+
+
+# ---------------------------------------------------------------- build CLI
+COLS = ["case_id", "split", "status", "crop_shape", "bbox", "mask_frac", *(f"max_{m}" for m in MODS),
+        *(f"bgzero_{m}" for m in MODS), "label_counts", "seg_dtype", "roundtrip_ok", "src_md5", "out_md5", "out_md5_clahe",
+        "version", "cfg_hash", "lib_versions", "git_hash", "sec_base", "sec_clahe", "peak_rss_mb"]
+
+
+def _md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _save_atomic(obj, path):
+    """torch.save to <path>.tmp, then rename: a reader never sees a half-written cache file. Returns the file's md5."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+    return _md5(path)
+
+
+def _fresh(path, version, want, base):
+    """True iff `path` is a cache file with this version and cfg_hash (base: inside meta; sidecar: top level)."""
+    try:
+        d = torch.load(path, mmap=True, weights_only=False)  # mmap: reads the header/meta, not the tensors
+        d = d["meta"] if base else d
+        return d["version"] == version and d["cfg_hash"] == want
+    except Exception:  # missing, truncated or foreign file: rebuild
+        return False
+
+
+def run_case(case_dir, split, cfg, out, clahe, stamp):
+    """Build one case's base (+ CLAHE sidecar) files under `out`; returns its manifest row. Fresh files (same version and
+    cfg_hash) are not rewritten; if both are fresh the row is just {case_id, split}. Never raises: a failure is a row with
+    status 'failed:<reason>' plus the traceback under 'tb'."""
+    case_dir, out = Path(case_dir), Path(out)
+    cid = case_dir.name
+    row = dict(case_id=cid, split=split)
+    bp, cp = out / "base" / f"{cid}.pt", out / "clahe" / f"{cid}.pt"
+    need_b = not _fresh(bp, cfg["version"], cfg_hash(cfg), True)
+    need_c = clahe and not _fresh(cp, cfg["version"], clahe_cfg_hash(cfg), False)
+    if not (need_b or need_c):
+        return row
+    try:
+        t0 = time.perf_counter()
+        raw = load_raw(case_dir, cfg["modalities"])
+        case = build_case(case_dir, cfg, raw)
+        meta, mask, img = case["meta"], case["mask"].numpy(), case["image"].numpy()
+        raw64 = raw[0][(slice(None), *(slice(*b) for b in meta["bbox"]))]  # the float64 the f16 image was rounded from
+        bg = ~mask
+        zero = (img[:, bg] == 0).mean(1) if bg.any() else np.full(len(img), np.nan)  # exact-zero share of the air inside the crop
+        row.update(crop_shape=json.dumps(list(mask.shape)), bbox=json.dumps(meta["bbox"]), mask_frac=round(float(mask.mean()), 4),
+                   **{f"max_{m}": float(x.max()) for m, x in zip(meta["modalities"], raw64)},
+                   **{f"bgzero_{m}": round(float(z), 4) for m, z in zip(meta["modalities"], zero)},
+                   src_md5=json.dumps(meta["src_md5"]), version=meta["version"], cfg_hash=meta["cfg_hash"])
+        if case["label"] is None:  # validation case
+            row.update(label_counts="", seg_dtype="", roundtrip_ok="")
+        else:  # checked against the seg as it sits on disk, before anything is written
+            px = nib.load(case_dir / f"{cid}-seg.nii.gz")
+            disk = np.asarray(px.dataobj)
+            lab = case["label"].numpy()
+            want, got = (np.bincount(a.ravel().astype(np.int64), minlength=5) for a in (disk, lab))
+            if not np.array_equal(want[1:], got[1:]):  # classes 1-4; class 0 differs by the cropped-away air, by design
+                raise ValueError(f"label counts (classes 1-4) raw {want[1:].tolist()} != cache {got[1:].tolist()}")
+            if not np.array_equal(to_native(lab, meta), disk):
+                raise ValueError("roundtrip: to_native(cache label) != raw seg")
+            row.update(label_counts=json.dumps(got.tolist()), seg_dtype=px.get_data_dtype().name, roundtrip_ok=True)
+        row["out_md5"] = _save_atomic(case, bp) if need_b else _md5(bp)
+        row["sec_base"] = round(time.perf_counter() - t0, 2)
+        if clahe:
+            t0 = time.perf_counter()
+            row["out_md5_clahe"] = _save_atomic(clahe_channels(case, cfg, raw64), cp) if need_c else _md5(cp)
+            row["sec_clahe"] = round(time.perf_counter() - t0, 2) if need_c else ""
+        row.update(stamp, status="ok", peak_rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1))
+    except Exception as e:
+        row = dict(case_id=cid, split=split, status=f"failed:{type(e).__name__}: {' '.join(str(e).split())}",
+                   tb=traceback.format_exc())
+    return row
+
+
+def _log(out, msg):
+    line = f"{time.strftime('%F %T')} {msg}"
+    print(line, flush=True)
+    with open(out / "build.log", "a") as f:
+        f.write(line + "\n")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Build the cache v2 base files + CLAHE sidecars for one split.")
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--split", choices=("train", "val"), required=True)
+    ap.add_argument("--ids", nargs="+", help="only these case ids")
+    ap.add_argument("--no-clahe", action="store_true", help="base files only")
+    ap.add_argument("--workers", type=int, default=6, help="~800 MB peak RSS each")
+    a = ap.parse_args(argv)
+    cfg = yaml.safe_load(Path(a.config).read_text())
+    root, out = Path(cfg["paths"][f"{a.split}_root"]), Path(cfg["paths"]["out_root"])
+    cases = sorted(d for d in root.iterdir() if d.is_dir() and d.name.startswith("BraTS-PED-"))
+    if a.ids and (bad := set(a.ids) - {d.name for d in cases}):
+        ap.error(f"ids not found in {root}: {sorted(bad)}")
+    cases = [d for d in cases if not a.ids or d.name in a.ids]
+    out.mkdir(parents=True, exist_ok=True)
+    git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True)
+    stamp = dict(lib_versions=" ".join(f"{p}={md.version(p)}" for p in ("numpy", "scipy", "scikit-image", "nibabel", "torch")),
+                 git_hash=git.stdout.strip())
+    mp = out / "manifest.csv"
+    rows = {}
+    if mp.exists():
+        with open(mp, newline="") as f:
+            rows = {r["case_id"]: r for r in csv.DictReader(f)}
+    _log(out, f"build {a.split}: {len(cases)} cases, {a.workers} workers, clahe={not a.no_clahe}, cfg_hash {cfg_hash(cfg)[:8]}")
+    n_bad = 0
+    # spawn, not fork: this process has torch loaded (threads), and fork-after-threads can deadlock
+    with ProcessPoolExecutor(a.workers, mp_context=multiprocessing.get_context("spawn"),
+                             initializer=torch.set_num_threads, initargs=(1,)) as ex:
+        futs = {ex.submit(run_case, d, a.split, cfg, out, not a.no_clahe, stamp): d.name for d in cases}
+        for f in as_completed(futs):
+            try:
+                r = f.result()
+            except Exception as e:  # ponytail: a killed worker (OOM) breaks the whole pool, so every pending case lands here; rerun resumes
+                r = dict(case_id=futs[f], split=a.split, status=f"failed:{type(e).__name__}: {e}", tb=traceback.format_exc())
+            tb, cid = r.pop("tb", None), r["case_id"]
+            if tb:
+                n_bad += 1
+                _log(out, f"{cid} {r['status']}\n{tb}")
+            else:
+                _log(out, f"{cid} " + (f"{r['status']} base {r['sec_base']}s clahe {r.get('sec_clahe', '-')}s rss {r['peak_rss_mb']}MB"
+                                       if "status" in r else "skipped (fresh)"))
+            # a built or failed row replaces the old one; a skipped row (no status) only refreshes it
+            rows[cid] = r if "status" in r else {"status": "skipped", **rows.get(cid, {}), **r}
+            tmp = mp.with_name(mp.name + ".tmp")
+            with open(tmp, "w", newline="") as fh:
+                w = csv.DictWriter(fh, COLS, restval="")
+                w.writeheader()
+                w.writerows(rows[k] for k in sorted(rows))
+            os.replace(tmp, mp)
+    _log(out, f"done: {len(cases)} cases, {n_bad} failed")
+    return int(n_bad > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

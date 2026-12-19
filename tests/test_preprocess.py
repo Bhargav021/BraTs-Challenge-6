@@ -1,5 +1,7 @@
 """Cache v2 build + native inverse (ADR-001). Synthetic LPS NIfTI volumes; one real-case check."""
+import csv
 import hashlib
+import json
 from pathlib import Path
 
 import nibabel as nib
@@ -47,26 +49,26 @@ def _save(arr, aff, path, axcodes, zero_sform=False):
 
 
 def make_case(tmp_path, *, seg_dtype=np.uint16, zero_sform=False, with_seg=True, edit=None,
-              axcodes=LPS, noisy="t2w", zooms=(1, 1, 1), gain=1.0):
+              axcodes=LPS, noisy="t2w", zooms=(1, 1, 1), gain=1.0, cid=CID):
     """Synthetic BraTS case dir. Returns (case_dir, seg as stored on disk or None)."""
     rng = np.random.default_rng(0)
     head = _head()
     g = np.indices(SHAPE).astype(float)
     blob = ((g - np.array([24, 24, 20.]).reshape(3, 1, 1, 1)) ** 2).sum(0) <= 16
     aff = _lps_affine(zooms)
-    d = tmp_path / CID
+    d = tmp_path / cid
     d.mkdir()
     for m, k in zip(MODS, (1.0, 0.8, 1.2, 1.5)):
         v = head * (400 + 100 * rng.random(SHAPE)) + blob * 300.0
         if m == noisy:
             v = np.where(head, v, rng.uniform(1, 5, SHAPE))  # nonzero air, like 00014 / 00084
-        _save(v * k * gain, aff, d / f"{CID}-{m}.nii.gz", axcodes)
+        _save(v * k * gain, aff, d / f"{cid}-{m}.nii.gz", axcodes)
     seg = None
     if with_seg:
         s = (blob * rng.integers(1, 5, SHAPE)).astype(np.int64)
         if edit:
             s[edit[0]] = edit[1]
-        seg = _save(s.astype(seg_dtype), aff, d / f"{CID}-seg.nii.gz", axcodes, zero_sform)
+        seg = _save(s.astype(seg_dtype), aff, d / f"{cid}-seg.nii.gz", axcodes, zero_sform)
     return d, seg
 
 
@@ -265,7 +267,7 @@ def _write_base(tmp_path):
 def _sidecar(c, **over):
     sh = tuple(c["image"].shape[1:])
     s = dict(clahe=torch.rand(2, *sh).half(), mods=["t2f", "t1c"], params={}, bbox=c["meta"]["bbox"],
-             version=c["meta"]["version"], stats={k: np.array([1.0, 2.0]) for k in ("lo", "hi", "mean", "std")})
+             version=c["meta"]["version"], layout=pp.LAYOUT, stats={k: np.array([1.0, 2.0]) for k in ("lo", "hi", "mean", "std")})
     return {**s, **over}
 
 
@@ -338,6 +340,30 @@ def test_clahe_channel_order_follows_cfg(tmp_path):
     assert not torch.equal(a["clahe"][0], a["clahe"][1])  # the two modalities really differ
 
 
+def test_clahe_sidecar_carries_layout_and_load_case_requires_it(tmp_path):
+    c = _write_base(tmp_path)
+    s = pp.clahe_channels(c, CFG)
+    assert s["layout"] == c["meta"]["layout"] == "RAS"
+    torch.save({k: v for k, v in s.items() if k != "layout"}, tmp_path / "nolayout.pt")
+    with pytest.raises(KeyError):  # a sidecar that does not state its layout is not accepted
+        pp.load_case(tmp_path / "base.pt", tmp_path / "nolayout.pt")
+
+
+def test_clahe_uses_f64_raw_when_given(tmp_path, monkeypatch):
+    c = _build(tmp_path)[2]
+    seen = []
+    monkeypatch.setattr(pp, "equalize_adapthist", lambda x, **kw: seen.append(x) or x)
+    raw = c["image"].numpy().astype(np.float64) + 0.3  # finer than f16 resolution around 400-600
+    pp.clahe_channels(c, CFG)
+    pp.clahe_channels(c, CFG, raw=raw)
+    st, m = c["meta"]["norm_stats"], c["mask"].numpy()
+    for k, src in ((0, c["image"].numpy().astype(np.float64)), (2, raw)):  # seen = [f16 path t2f, t1c, raw path t2f, t1c]
+        i = c["meta"]["modalities"].index(CFG["clahe"]["mods"][k % 2])
+        want = (np.clip(src[i], st["lo"][i], st["hi"][i]) - st["lo"][i]) / (st["hi"][i] - st["lo"][i]) * m
+        assert np.array_equal(seen[k], want)
+    assert not np.array_equal(seen[0], seen[2])
+
+
 def test_clahe_sidecar_loads_and_shifted_bbox_raises(tmp_path):
     c = _write_base(tmp_path)
     s = pp.clahe_channels(c, CFG)
@@ -375,6 +401,144 @@ def test_grad_mag_is_float32_even_for_f16_input_and_under_autocast():
     with torch.autocast("cpu", dtype=torch.bfloat16):  # conv3d would drop to bf16 here without the guard
         g = pp.grad_mag(x)
     assert g.dtype == torch.float32 and torch.allclose(g, pp.grad_mag(x.float()))
+
+
+# ---------------------------------------------------------------- build CLI (run_case / main)
+BRIEF_COLS = ("case_id split crop_shape bbox mask_frac label_counts seg_dtype roundtrip_ok src_md5 out_md5 out_md5_clahe "
+              "version cfg_hash lib_versions git_hash sec_base sec_clahe peak_rss_mb status").split() + \
+    [f"{k}_{m}" for k in ("max", "bgzero") for m in MODS]
+
+
+def _raw(tmp_path):
+    (tmp_path / "raw").mkdir()
+    return tmp_path / "raw", tmp_path / "out"
+
+
+def _writes(monkeypatch, fn):
+    """Names of the cache dirs torch.save wrote into while fn() ran (the .tmp of each atomic write)."""
+    got, orig = [], torch.save
+    monkeypatch.setattr(torch, "save", lambda o, p, *a, **k: (got.append(Path(p).parent.name), orig(o, p, *a, **k))[1])
+    return fn(), got
+
+
+@pytest.mark.parametrize("axcodes", [LPS, ("P", "S", "R")])
+def test_run_case_builds_row_and_files(tmp_path, axcodes):
+    raw, out = _raw(tmp_path)
+    d, seg = make_case(raw, axcodes=axcodes)
+    r = pp.run_case(d, "train", CFG, out, True, {"git_hash": "abc1234", "lib_versions": "numpy=x"})
+    base, side = out / "base" / f"{CID}.pt", out / "clahe" / f"{CID}.pt"
+    assert r["status"] == "ok" and r["roundtrip_ok"] is True and r["git_hash"] == "abc1234"
+    assert pp.load_case(base, side)["image"].shape[0] == 6
+    lc, want = json.loads(r["label_counts"]), np.bincount(seg.ravel().astype(np.int64), minlength=5)
+    assert lc[1:] == want[1:].tolist() and lc[0] < want[0]  # classes 1-4 identical; class 0 loses the cropped-away air
+    assert r["seg_dtype"] == "uint16" and r["split"] == "train" and r["version"] == CFG["version"]
+    assert r["out_md5"] == hashlib.md5(base.read_bytes()).hexdigest() and r["out_md5_clahe"] == hashlib.md5(side.read_bytes()).hexdigest()
+    assert r["cfg_hash"] == pp.cfg_hash(CFG) and r["peak_rss_mb"] > 0 and r["sec_base"] > 0 and r["sec_clahe"] > 0
+    assert json.loads(r["crop_shape"]) == [hi - lo for lo, hi in json.loads(r["bbox"])] and 0 < r["mask_frac"] <= 1
+    assert all(f"max_{m}" in r and 0 <= r[f"bgzero_{m}"] <= 1 for m in MODS)
+    assert r["bgzero_t2w"] < 0.01 < r["bgzero_t1c"]  # t2w has nonzero air in the synthetic head, t1c an exact-zero background
+    assert not list(out.rglob("*.tmp")) and set(json.loads(r["src_md5"])) == {*MODS, "seg"}
+
+
+def test_run_case_skips_fresh_and_rebuilds_only_stale(tmp_path, monkeypatch):
+    raw, out = _raw(tmp_path)
+    d, _ = make_case(raw)
+    run = lambda cfg=CFG, clahe=True: _writes(monkeypatch, lambda: pp.run_case(d, "train", cfg, out, clahe, {}))
+    assert run()[1] == ["base", "clahe"]
+    r, w = run()
+    assert w == [] and "status" not in r  # same version + cfg_hash on both files: nothing read raw, nothing written
+    assert run({**CFG, "clahe": {**CFG["clahe"], "clip_limit": 0.02}})[1] == ["clahe"]  # tuning CLAHE keeps the base
+    assert run(CFG, clahe=False)[1] == []  # --no-clahe: a fresh base needs nothing, the other sidecar is ignored
+    assert run({**CFG, "head_mask": {"dilate": 3}})[1] == ["base", "clahe"]  # base cfg change invalidates both
+    assert run({**CFG, "version": "v9.9"})[1] == ["base", "clahe"]
+    side = out / "clahe" / f"{CID}.pt"
+    stale = torch.load(side, weights_only=False)
+    assert stale["cfg_hash"] == pp.clahe_cfg_hash({**CFG, "version": "v9.9"})
+
+
+def test_run_case_no_clahe_builds_base_only(tmp_path, monkeypatch):
+    raw, out = _raw(tmp_path)
+    d, _ = make_case(raw)
+    r, w = _writes(monkeypatch, lambda: pp.run_case(d, "train", CFG, out, False, {}))
+    assert w == ["base"] and r["status"] == "ok" and "out_md5_clahe" not in r and "sec_clahe" not in r
+    assert not (out / "clahe").exists()
+
+
+def test_run_case_val_case_without_seg(tmp_path):
+    raw, out = _raw(tmp_path)
+    d, _ = make_case(raw, with_seg=False)
+    r = pp.run_case(d, "val", CFG, out, True, {})
+    assert r["status"] == "ok" and r["split"] == "val"
+    assert (r["label_counts"], r["roundtrip_ok"], r["seg_dtype"]) == ("", "", "")
+
+
+def test_run_case_failure_is_a_row_and_writes_nothing(tmp_path):
+    raw, out = _raw(tmp_path)
+    d, _ = make_case(raw, edit=((0, 0, 0), 1))  # tumour label in the air
+    r = pp.run_case(d, "train", CFG, out, True, {})
+    assert r["status"].startswith("failed:") and "outside" in r["status"] and "Traceback" in r["tb"]
+    assert not list(out.rglob("*.pt*"))
+
+
+def test_label_count_mismatch_is_a_failure(tmp_path, monkeypatch):
+    raw, out = _raw(tmp_path)
+    d, _ = make_case(raw)
+    orig = pp.build_case
+
+    def lossy(*a, **k):
+        c = orig(*a, **k)
+        c["label"][c["label"] == 3] = 0  # cache silently loses the cystic class
+        return c
+
+    monkeypatch.setattr(pp, "build_case", lossy)
+    r = pp.run_case(d, "train", CFG, out, True, {})
+    assert r["status"].startswith("failed:") and "label" in r["status"] and not list(out.rglob("*.pt*"))
+
+
+def _cfg_file(tmp_path, raw, out):
+    cfg = {**CFG, "paths": dict(train_root=str(raw), val_root=str(raw), out_root=str(out))}
+    (tmp_path / "cfg.yaml").write_text(yaml.safe_dump(cfg))
+    return str(tmp_path / "cfg.yaml")
+
+
+def _rows(out):
+    with open(out / "manifest.csv", newline="") as f:
+        return {r["case_id"]: r for r in csv.DictReader(f)}
+
+
+def test_main_isolates_failures_merges_manifest_and_rerun_skips(tmp_path):
+    raw, out = _raw(tmp_path)
+    ids = [f"BraTS-PED-0000{i}-000" for i in (1, 2, 3)]
+    make_case(raw, cid=ids[0])
+    make_case(raw, cid=ids[1], edit=((0, 0, 0), 1))  # fails
+    make_case(raw, cid=ids[2])
+    (raw / "notacase").mkdir()
+    cf = _cfg_file(tmp_path, raw, out)
+    assert pp.main(["--config", cf, "--split", "train", "--workers", "2"]) == 1  # a case failed -> non-zero, run finished
+    rows = _rows(out)
+    assert list(rows) == ids and [r["status"][:6] for r in rows.values()] == ["ok", "failed", "ok"]
+    assert set(BRIEF_COLS) <= set(next(iter(rows.values()))) and rows[ids[0]]["lib_versions"] and rows[ids[0]]["git_hash"]
+    assert "tb" not in rows[ids[0]]
+    log = (out / "build.log").read_text()
+    assert "Traceback" in log and ids[1] in log and "notacase" not in log and not list(out.rglob("*.tmp"))
+    first = rows[ids[0]]
+    # rerun restricted to one built case: skipped, row untouched, others kept
+    assert pp.main(["--config", cf, "--split", "train", "--ids", ids[0], "--workers", "1"]) == 0
+    assert _rows(out)[ids[0]] == first and list(_rows(out)) == ids
+    # fix the failing case: its row is replaced by an ok one, the rest stays
+    import shutil
+    shutil.rmtree(raw / ids[1])
+    make_case(raw, cid=ids[1])
+    assert pp.main(["--config", cf, "--split", "train", "--workers", "2"]) == 0
+    rows = _rows(out)
+    assert [r["status"] for r in rows.values()] == ["ok"] * 3 and rows[ids[0]] == first and rows[ids[1]]["out_md5"]
+
+
+def test_main_unknown_id_is_an_error(tmp_path):
+    raw, out = _raw(tmp_path)
+    make_case(raw)
+    with pytest.raises(SystemExit):
+        pp.main(["--config", _cfg_file(tmp_path, raw, out), "--split", "train", "--ids", "BraTS-PED-09999-000"])
 
 
 # ---------------------------------------------------------------- real case (needs the Drive mount)
