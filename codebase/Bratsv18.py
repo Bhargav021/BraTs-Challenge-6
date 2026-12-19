@@ -315,6 +315,8 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 DEFAULT_EXCLUDE_IDS = ["BraTS-PED-00024-000.pt", "BraTS-PED-00098-000.pt"]
 HD95_SKIP_EP1            = False
+FULL_VAL_INTERVAL        = None
+FULL_VAL_MAX_CASES       = None
 CALIBRATE_L4             = False
 SLOW_EPOCH_THRESHOLD_MIN = 0.0
 EXIT_ON_SLOW_EPOCH       = False
@@ -497,6 +499,7 @@ WT_CONDITIONAL_GATING = True
 
 # ── deep supervision (Isensee weights) ────────────────────────────────────────
 DS_WEIGHTS = [0.5333, 0.2667, 0.1333, 0.0667]   # main, /2, /4, /8 — sum=1
+DS_WEIGHTS_CLS = [0.70, 0.20, 0.10]             # 3-scale CLS DS weights rebalanced toward full-res
 DS_ANNEALING_EPOCH = 999   # don't anneal — DS is a pure structural prior here
 
 # ── what we KEEP from v13 (mostly OFF — region-based makes them unnecessary) ──
@@ -524,6 +527,9 @@ MIN_CLASS_VOXELS_C4 = 200; MIN_CLASS_VOXELS_C3 = 150
 MIN_TUMOR_FRACTION = 0.05; MAX_SAMPLING_ATTEMPTS = 20
 SAMPLING_ADAPTATION_EPOCH = 999
 LR_PLATEAU_THRESHOLD = 8; LR_PLATEAU_MIN_DELTA = 0.005; LR_REDUCTION_FACTOR = 0.7
+LR_MIN_FACTOR = 0.05
+DEFAULT_VOXEL_SPACING = (1.0, 1.0, 1.0)
+NSD_TOLERANCE_MM = 1.0
 ECE_N_BINS = 10
 MIN_WT_RECALL_TO_SAVE = 0.6
 # v17: now actually enforced by floor_ok() for c1/c2/c3 (ET/NET/CC) whenever present in
@@ -531,7 +537,7 @@ MIN_WT_RECALL_TO_SAVE = 0.6
 # exactly zero") rather than a demanding target, so this doesn't block legitimate early
 # checkpoints; raise it later once a working baseline exists and floor_ok is trusted.
 MIN_C1_DICE_TO_SAVE = 0.0
-HD95_EVAL_INTERVAL = 5; HD95_EVAL_N_CASES = 5; HD95_SLIDING_OVERLAP = 0.5
+HD95_EVAL_INTERVAL = 5; HD95_EVAL_N_CASES = 0; HD95_SLIDING_OVERLAP = 0.5
 ENTROPY_THRESHOLD = 0.5
 PROB_MAP_INTERVAL = 5; PROB_MAP_NUM_CASES = 3
 EMBED_ANALYSIS_EVERY = 6; EMBED_MAX_VOXELS = 4096; TSNE_PERPLEXITY = 30
@@ -592,20 +598,31 @@ def get_training_stage(epoch, total_epochs):
 #  NORMALISATION
 # ══════════════════════════════════════════════════════════════════════════════
 def nnunet_normalization(image):
+    mri_slice = image[:min(4, image.shape[0])]
+    brain_mask = (mri_slice != 0).any(dim=0)
     for c in range(image.shape[0]):
-        ch = image[c]; mask = ch > 0
+        ch = image[c]
+        if c < 4:
+            mask = (ch > 0) if ch.min() >= 0 else (ch != 0)
+        else:
+            mask = brain_mask if brain_mask.sum() > 10 else (ch != 0)
         if mask.sum() > 10:
             vals = ch[mask]
             if vals.numel() > 16_000_000:
-                q005, q995 = np.quantile(vals.detach().cpu().numpy(), [0.005, 0.995])
+                q005, q995 = np.quantile(vals.detach().float().cpu().numpy(), [0.005, 0.995])
                 p005 = torch.tensor(q005, device=vals.device, dtype=vals.dtype)
                 p995 = torch.tensor(q995, device=vals.device, dtype=vals.dtype)
             else:
-                p005 = torch.quantile(vals, 0.005); p995 = torch.quantile(vals, 0.995)
-            ch   = torch.clamp(ch, p005, p995)
-            vals = ch[mask]; mean, std = vals.mean(), vals.std()
-            if std > 1e-8: ch[mask] = (ch[mask] - mean) / std
-        image[c] = ch
+                vals_q = vals if vals.dtype in (torch.float32, torch.float64) else vals.float()
+                p005 = torch.quantile(vals_q, 0.005).to(dtype=vals.dtype)
+                p995 = torch.quantile(vals_q, 0.995).to(dtype=vals.dtype)
+            vals = torch.clamp(vals, p005, p995)
+            mean, std = vals.mean(), vals.std()
+            ch_out = torch.zeros_like(ch)
+            ch_out[mask] = (vals - mean) / std if std > 1e-8 else (vals - mean)
+            image[c] = ch_out
+        else:
+            image[c].zero_()
     return image
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -681,16 +698,39 @@ def regions_to_labels(region_probs, thresholds=None):
 class IntensityAugmentation:
     def __init__(self, p=0.3): self.p = p
     def __call__(self, img):
-        if torch.rand(1) < self.p:
-            g = torch.FloatTensor(1).uniform_(0.7, 1.5).item()
-            img = torch.sign(img) * torch.pow(torch.abs(img), g)
-        if torch.rand(1) < self.p:
-            C,D,H,W = img.shape
-            z = torch.linspace(-1,1,D); y = torch.linspace(-1,1,H); x = torch.linspace(-1,1,W)
-            b = 1.0 + 0.3*torch.rand(1).item()*torch.ger(z,y).unsqueeze(-1).expand(D,H,W)
-            img = img * b.unsqueeze(0)
-        if torch.rand(1) < self.p:
-            img = img + torch.randn_like(img) * 0.05
+        n_mri = min(4, img.shape[0])
+        fg_mask = (img[:n_mri] != 0).any(dim=0)
+        if not fg_mask.any():
+            return img
+        img = img.clone()
+        mri = img[:n_mri].clone()
+        if torch.rand(1).item() < self.p:
+            g = torch.empty(1).uniform_(0.7, 1.5).item()
+            for c in range(n_mri):
+                vals = mri[c, fg_mask]
+                vmin = vals.min()
+                vmax = vals.max()
+                span = vmax - vmin
+                if span > 1e-8:
+                    scaled = ((vals - vmin) / span).clamp(0.0, 1.0)
+                    mri[c, fg_mask] = scaled.pow(g) * span + vmin
+        if torch.rand(1).item() < self.p:
+            _, D, H, W = mri.shape
+            r1 = torch.empty(1).uniform_(-1.0, 1.0).item()
+            r2 = torch.empty(1).uniform_(-1.0, 1.0).item()
+            z = torch.linspace(-1.0, 1.0, D, device=mri.device, dtype=mri.dtype)
+            y = torch.linspace(-1.0, 1.0, H, device=mri.device, dtype=mri.dtype)
+            x_grid = torch.linspace(-1.0, 1.0, W, device=mri.device, dtype=mri.dtype)
+            b = 1.0 + 0.25 * (r1 * torch.outer(z, y).unsqueeze(-1) + r2 * x_grid.view(1, 1, W))
+            b = torch.clamp(b, 0.5, 1.5)
+            mri[:, fg_mask] = mri[:, fg_mask] * b[fg_mask].unsqueeze(0)
+        if torch.rand(1).item() < self.p:
+            noise = torch.randn_like(mri) * 0.05
+            mri[:, fg_mask] = mri[:, fg_mask] + noise[:, fg_mask]
+        mri[:, ~fg_mask] = 0.0
+        img[:n_mri] = mri
+        if img.shape[0] > 4:
+            img[4:, ~fg_mask] = 0.0
         return img
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -698,7 +738,7 @@ class IntensityAugmentation:
 # ══════════════════════════════════════════════════════════════════════════════
 class ClassAwareHardNegativeMiner:
     MIN_C1 = 100
-    def __init__(self, mx_neg=200, mx_pos=100):
+    def __init__(self, mx_neg=64, mx_pos=32):
         self.mx_neg=mx_neg; self.mx_pos=mx_pos
         self.neg_patches=[]; self.neg_scores=[]
         self.c1_patches=[]; self.c3_patches=[]; self.c4_patches=[]
@@ -707,7 +747,7 @@ class ClassAwareHardNegativeMiner:
         if len(pool)<self.mx_pos: pool.append(e)
         else: pool[random.randint(0,self.mx_pos-1)]=e
     def update(self, img, lbl, fp):
-        e=(img.cpu(), lbl.cpu())
+        e=(img.detach().half().cpu(), lbl.detach().to(torch.uint8).cpu())
         if (lbl==4).sum().item()>=MIN_CLASS_VOXELS_C4: self._push(self.c4_patches,e); return
         if (lbl==3).sum().item()>=MIN_CLASS_VOXELS_C3: self._push(self.c3_patches,e); return
         if (lbl==1).sum().item()>=self.MIN_C1:         self._push(self.c1_patches,e); return
@@ -717,16 +757,21 @@ class ClassAwareHardNegativeMiner:
             mi=int(np.argmin(self.neg_scores))
             if fp>self.neg_scores[mi]: self.neg_patches[mi]=e; self.neg_scores[mi]=fp
     def sample(self, prefer=None):
-        if prefer=='c4' and self.c4_patches: return random.choice(self.c4_patches)
-        if prefer=='c3' and self.c3_patches: return random.choice(self.c3_patches)
-        if prefer=='c1' and self.c1_patches: return random.choice(self.c1_patches)
-        if self.neg_patches: return random.choice(self.neg_patches)
-        return None
+        e = None
+        if prefer=='c4' and self.c4_patches: e = random.choice(self.c4_patches)
+        elif prefer=='c3' and self.c3_patches: e = random.choice(self.c3_patches)
+        elif prefer=='c1' and self.c1_patches: e = random.choice(self.c1_patches)
+        elif self.neg_patches: e = random.choice(self.neg_patches)
+        if e is None:
+            return None
+        return (e[0].float(), e[1].long())
     def state_dict(self):
         return {k:getattr(self,k) for k in ['neg_patches','neg_scores','c1_patches','c3_patches','c4_patches']}
     def load_state_dict(self, s):
-        for k in ['neg_patches','neg_scores','c1_patches','c3_patches','c4_patches']:
-            setattr(self, k, s.get(k,[]))
+        self.neg_patches = list(s.get('neg_patches', []))[:self.mx_neg]
+        self.neg_scores = list(s.get('neg_scores', []))[:self.mx_neg]
+        for k in ['c1_patches','c3_patches','c4_patches']:
+            setattr(self, k, list(s.get(k, []))[:self.mx_pos])
     def reset(self):
         self.neg_patches=[]; self.neg_scores=[]; self.c1_patches=[]; self.c3_patches=[]; self.c4_patches=[]
 
@@ -735,6 +780,24 @@ hard_negative_miner = ClassAwareHardNegativeMiner()
 # ══════════════════════════════════════════════════════════════════════════════
 #  RAM-EFFICIENT DATASET
 # ══════════════════════════════════════════════════════════════════════════════
+def _extract_spacing(raw_dict):
+    if not isinstance(raw_dict, dict):
+        return DEFAULT_VOXEL_SPACING
+    sp = raw_dict.get('spacing', raw_dict.get('voxel_spacing', None))
+    if sp is None:
+        return DEFAULT_VOXEL_SPACING
+    try:
+        if isinstance(sp, torch.Tensor):
+            sp = sp.detach().cpu().tolist()
+        elif isinstance(sp, np.ndarray):
+            sp = sp.tolist()
+        vals = tuple(float(v) for v in sp)
+        if len(vals) == 3 and all(math.isfinite(v) and v > 0.0 for v in vals):
+            return vals
+    except Exception:
+        pass
+    return DEFAULT_VOXEL_SPACING
+
 def _safe_cache_limit(req_gb, num_workers=1):
     lim = req_gb
     if _HAS_PSUTIL:
@@ -751,10 +814,13 @@ class ImprovedBraTSDataset(Dataset):
     def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0, num_workers=1):
         self.files=files; self.psize=patch_size; self.pps=patches_per_scan
         self.is_train=is_training
+        self.num_workers = max(0, int(num_workers))
         self.max_bytes=int(_safe_cache_limit(max_cache_gb, num_workers=num_workers)*1024**3)
         self.epoch=0; self.strat={}; self.aug=IntensityAugmentation(0.3)
         self.cache=OrderedDict(); self.cache_bytes=0
-        self._stats=torch.zeros(5, dtype=torch.int64)
+        self.spacings={}
+        self._main_slot = max(1, self.num_workers)
+        self._stats=torch.zeros((self._main_slot + 1, 5), dtype=torch.int64)
         try:
             self._stats.share_memory_()
         except Exception:
@@ -770,33 +836,45 @@ class ImprovedBraTSDataset(Dataset):
         self.epoch=epoch; self._c4h=[]; self._c1h=[]
     def get_histograms(self):
         c4h,c1h=list(self._c4h),list(self._c1h); self._c4h=[]; self._c1h=[]; return c4h,c1h
+    def get_spacing(self, path):
+        return self.spacings.get(path, DEFAULT_VOXEL_SPACING)
     def get_cache_stats(self):
+        s = self._stats.sum(dim=0)
         return {
-            'hits': int(self._stats[0].item()),
-            'misses': int(self._stats[1].item()),
-            'evictions': int(self._stats[2].item()),
-            'cache_bytes': int(self._stats[3].item()),
-            'cache_entries': int(self._stats[4].item()),
+            'hits': int(s[0].item()),
+            'misses': int(s[1].item()),
+            'evictions': int(s[2].item()),
+            'cache_bytes': int(s[3].item()),
+            'cache_entries': int(s[4].item()),
         }
     def __len__(self): return len(self.files)*self.pps
     def _nb(self, a, b): return a.nbytes+b.nbytes
+    def _worker_slot(self):
+        wi = torch.utils.data.get_worker_info()
+        wid = wi.id if wi is not None else self._main_slot
+        if wid < 0 or wid >= self._stats.shape[0]:
+            wid = self._stats.shape[0] - 1
+        return wid
     def _load(self, path):
+        wid = self._worker_slot()
         if path in self.cache:
-            self._stats[0] += 1
+            self._stats[wid, 0] += 1
             self.cache.move_to_end(path); img16,lbl8=self.cache[path]; return img16.float(),lbl8.long()
         try:
             raw=torch.load(path,map_location='cpu',weights_only=False)
+            spacing = _extract_spacing(raw)
             img=raw['image'].float(); lbl=raw['label'].long(); del raw
+            self.spacings[path] = spacing
             img,lbl=self._pad(img,lbl); img=nnunet_normalization(img); img16=img.half(); lbl8=lbl.to(torch.uint8)
             nb=self._nb(img16.numpy(),lbl8.numpy())
             while self.cache_bytes+nb>self.max_bytes and self.cache:
                 _,(ev,el)=self.cache.popitem(last=False)
                 self.cache_bytes-=self._nb(ev.numpy(),el.numpy()); del ev,el
-                self._stats[2] += 1
+                self._stats[wid, 2] += 1
             self.cache[path]=(img16,lbl8); self.cache_bytes+=nb
-            self._stats[1] += 1
-            self._stats[3] = self.cache_bytes
-            self._stats[4] = len(self.cache)
+            self._stats[wid, 1] += 1
+            self._stats[wid, 3] = self.cache_bytes
+            self._stats[wid, 4] = len(self.cache)
             return img,lbl
         except Exception as e: print(f"[load err] {path}: {e}"); return None
     def _pad(self, img, lbl):
@@ -821,52 +899,54 @@ class ImprovedBraTSDataset(Dataset):
                 return self._ext(img,lbl,d0,h0,w0)
         return self._ext(img,lbl,*self._rc(lbl.shape))
     def _sample(self, img, lbl):
-        """v14: simple 67% guaranteed-FG + rare-region boost (nnU-Net style)."""
+        """v14/v18: 67% guaranteed-FG with small-lesion-safe voxel centering + jitter."""
         r = random.random()
-        # Pure random / background patch
         if r > FG_OVERSAMPLE_FRACTION:
             return self._sample_bg(img, lbl) if random.random() < 0.5 \
                    else self._ext(img, lbl, *self._rc(lbl.shape))
 
-        # Foreground-guaranteed patch.
-        # v17: target the three true tumor-core sub-classes {ET=1, NET=2, CC=3} — the
-        # official minority classes per the corrected label mapping (V17-1/V17-2). v16
-        # targeted raw {1,3,4}, which under the wrong mapping meant it wastefully boosted
-        # ED (raw 4, actually the MOST common foreground label, ~1.93M voxels in the
-        # 50-scan sample) while never specifically targeting NET (raw 2, a genuine
-        # minority class at ~274K voxels) at all. Fall back to any FG if none present.
         pd, ph, pw = self.psize
-        best = None; bs = -1
+        D, H, W = lbl.shape
         rare_targets = []
         if (lbl == ET_LABEL).any():  rare_targets.append(ET_LABEL)
         if (lbl == NET_LABEL).any(): rare_targets.append(NET_LABEL)
         if (lbl == CC_LABEL).any():  rare_targets.append(CC_LABEL)
-        target_label = random.choice(rare_targets) if rare_targets and random.random() < 0.7 else None
+        target_label = random.choice(rare_targets) if (rare_targets and random.random() < 0.75) else None
 
-        for _ in range(MAX_SAMPLING_ATTEMPTS):
-            d0, h0, w0 = self._rc(lbl.shape)
-            patch_lbl = lbl[d0:d0+pd, h0:h0+ph, w0:w0+pw]
-            if target_label is not None:
-                n_tgt = (patch_lbl == target_label).sum().item()
-                if n_tgt > 50:
-                    # v17: _c1h/_c4h field names are legacy (kept to avoid touching every
-                    # log_epoch call site) but now track ET_LABEL/CC_LABEL respectively —
-                    # the true rarest-vs-primary-metric classes — instead of dead raw-1/
-                    # raw-4 checks that no longer match the (fixed) rare_targets set.
-                    if target_label == ET_LABEL: self._c1h.append(n_tgt)
-                    if target_label == CC_LABEL: self._c4h.append(n_tgt)
-                    return self._ext(img, lbl, d0, h0, w0)
-                if n_tgt > bs:
-                    bs = n_tgt; best = (d0, h0, w0)
-            else:
-                fg = (patch_lbl > 0).float().mean().item()
-                if fg >= MIN_TUMOR_FRACTION:
-                    return self._ext(img, lbl, d0, h0, w0)
-                fg_count = (patch_lbl > 0).sum().item()
-                if fg_count > bs:
-                    bs = fg_count; best = (d0, h0, w0)
+        if target_label is not None:
+            coords = torch.nonzero(lbl == target_label, as_tuple=False)
+        else:
+            coords = torch.nonzero(lbl > 0, as_tuple=False)
+        if coords.shape[0] == 0:
+            coords = torch.nonzero(lbl > 0, as_tuple=False)
+        if coords.shape[0] == 0:
+            return self._ext(img, lbl, *self._rc(lbl.shape))
 
-        return self._ext(img, lbl, *(best or self._rc(lbl.shape)))
+        pick = torch.randint(0, coords.shape[0], (1,)).item()
+        cz = int(coords[pick, 0].item())
+        cy = int(coords[pick, 1].item())
+        cx = int(coords[pick, 2].item())
+
+        def _center_jitter(c, p_dim, full_dim):
+            max_start = max(0, full_dim - p_dim)
+            lo = max(0, c - p_dim + 1)
+            hi = min(max_start, c)
+            if lo > hi:
+                lo = hi = max_start
+            jmax = max(0, p_dim // 3)
+            jitter = random.randint(-jmax, jmax) if jmax > 0 else 0
+            pos = c - (p_dim // 2) + jitter
+            return max(lo, min(hi, pos))
+
+        d0 = _center_jitter(cz, pd, D)
+        h0 = _center_jitter(cy, ph, H)
+        w0 = _center_jitter(cx, pw, W)
+        patch_lbl = lbl[d0:d0+pd, h0:h0+ph, w0:w0+pw]
+        if target_label == ET_LABEL:
+            self._c1h.append(int((patch_lbl == ET_LABEL).sum().item()))
+        elif target_label == CC_LABEL:
+            self._c4h.append(int((patch_lbl == CC_LABEL).sum().item()))
+        return self._ext(img, lbl, d0, h0, w0)
     def _aug(self, img, lbl):
         for id_,ld_ in [(1,0),(2,1),(3,2)]:
             if torch.rand(1)>0.5: img=torch.flip(img,[id_]); lbl=torch.flip(lbl,[ld_])
@@ -880,7 +960,26 @@ class ImprovedBraTSDataset(Dataset):
             if self.is_train: ip,lp=self._sample(img,lbl); ip,lp=self._aug(ip,lp); ip=self.aug(ip)
             else:
                 D,H,W=lbl.shape; pd,ph,pw=self.psize
-                ip,lp=self._ext(img,lbl,max(0,(D-pd)//2),max(0,(H-ph)//2),max(0,(W-pw)//2))
+                md, mh, mw = max(0, D - pd), max(0, H - ph), max(0, W - pw)
+                sub = idx % max(1, self.pps)
+                if sub == 0 or self.pps <= 1:
+                    d0, h0, w0 = md // 2, mh // 2, mw // 2
+                else:
+                    fracs = (
+                        (0.25, 0.25, 0.25),
+                        (0.75, 0.75, 0.75),
+                        (0.25, 0.75, 0.25),
+                        (0.75, 0.25, 0.75),
+                        (0.25, 0.25, 0.75),
+                        (0.75, 0.75, 0.25),
+                        (0.75, 0.25, 0.25),
+                        (0.25, 0.75, 0.75),
+                    )
+                    fd, fh, fw = fracs[(sub - 1) % len(fracs)]
+                    d0 = int(round(md * fd)) if md >= 4 else (md if (sub % 2 == 1) else 0)
+                    h0 = int(round(mh * fh)) if mh >= 4 else (mh if ((sub // 2) % 2 == 1) else 0)
+                    w0 = int(round(mw * fw)) if mw >= 4 else (mw if ((sub // 4) % 2 == 1) else 0)
+                ip,lp=self._ext(img,lbl,d0,h0,w0)
             return ip,lp
         except Exception as e:
             print(f"[getitem err]: {e}")
@@ -1124,31 +1223,22 @@ class ETBranch(nn.Module):
 # ══════════════════════════════════════════════════════════════════════════════
 def logits_to_probs(logits, use_sigmoid=True):
     """
-    v16 dual-head:
-        Input is now a tuple (wt_logit, cls_logit) from the model in eval mode.
-        We return softmax probabilities over the 5 classes (BG, c1, c2, c3, c4)
-        — this is what downstream code (sliding_window_inference, postprocess,
-        calculate_metrics) expects as a class-probability tensor.
-
-        WT is implicitly captured by softmax (BG class = NOT WT). The separate
-        WT head's contribution: we use it as a soft GATE — multiply non-BG
-        probabilities by sigmoid(wt) and renormalise. This sharpens FG/BG
-        boundary using the WT head's stronger signal on that task.
-
-    Back-compat: if `logits` is a single tensor (legacy v14/v15), assume it's
-    already the class-prob tensor (or sigmoid input) and pass through.
+    v16/v18 dual-head:
+        Input is a tuple (wt_logit, cls_logit) from the model in eval mode.
+        Returns softmax probabilities over the 5 classes (BG, c1, c2, c3, c4).
+        When WT_CONDITIONAL_GATING is True, foreground probs are gated by
+        wt_p = sigmoid(wt_logit) and bg = 1 - sum(fg), preserving cls_probs[:, 0]
+        without amplifying FPs or risking 0/0.
     """
     if isinstance(logits, tuple) and len(logits) == 2:
         wt_logit, cls_logit = logits
         cls_probs = F.softmax(cls_logit, dim=1)                    # (B, 5, ...)
-        wt_p = torch.sigmoid(wt_logit)                             # (B, 1, ...)
-        # Soft gating: weight non-BG probs by wt_p, BG by (1 - wt_p)
-        # then renormalise so probs still sum to 1.
-        bg = cls_probs[:, 0:1] * (1.0 - wt_p) + (1.0 - wt_p) * 1e-6
-        fg = cls_probs[:, 1:]  * wt_p
-        gated = torch.cat([bg, fg], dim=1)
-        gated = gated / gated.sum(dim=1, keepdim=True).clamp(min=1e-8)
-        return gated
+        if WT_CONDITIONAL_GATING:
+            wt_p = torch.sigmoid(wt_logit)                         # (B, 1, ...)
+            fg = (cls_probs[:, 1:] * wt_p).clamp(0.0, 1.0)
+            bg = (1.0 - fg.sum(dim=1, keepdim=True)).clamp(0.0, 1.0)
+            return torch.cat([bg, fg], dim=1)
+        return cls_probs
     # Legacy single-tensor path
     return torch.sigmoid(logits)
 
@@ -1329,12 +1419,17 @@ class DualHeadSegLoss(nn.Module):
     # ── WT (binary) ───────────────────────────────────────────────────────────
     @staticmethod
     def _wt_dice(logit, tgt, eps=1e-5):
-        """logit, tgt: (B, 1, D, H, W). Scalar Dice loss."""
-        p = torch.sigmoid(logit)
-        dims = (0, 2, 3, 4)
-        inter = (p * tgt).sum(dim=dims)
-        denom = p.sum(dim=dims) + tgt.sum(dim=dims)
-        return (1. - (2 * inter + eps) / (denom + eps)).mean()
+        """logit, tgt: (B, 1, D, H, W). Per-sample present-foreground Dice loss."""
+        p = torch.sigmoid(logit).float()
+        t = tgt.float()
+        dims = (2, 3, 4)
+        inter = (p * t).sum(dim=dims)
+        denom = p.sum(dim=dims) + t.sum(dim=dims)
+        present = t.sum(dim=dims) > 0
+        if not present.any():
+            return logit.sum() * 0.0
+        dice_b = 1.0 - (2.0 * inter + eps) / (denom + eps)
+        return dice_b[present].mean()
 
     def _wt_loss(self, wt_logit, target):
         wt_tgt = (target > 0).float().unsqueeze(1)               # (B, 1, ...)
@@ -1350,36 +1445,52 @@ class DualHeadSegLoss(nn.Module):
     def _cls_dice(logits, target_oh, eps=1e-5):
         """
         logits   : (B, C, D, H, W)
-        target_oh: (B, C, D, H, W) one-hot
-        Returns mean Dice loss across the non-BG classes (BG dominates and
-        gets very high Dice trivially, so we exclude it from this term).
+        target_oh: (B, C, D, H, W) one-hot or soft DS target
+        Returns mean Dice loss across per-sample present non-BG classes.
         """
-        p = F.softmax(logits, dim=1)
-        dims = (0, 2, 3, 4)
-        inter = (p * target_oh).sum(dim=dims)
-        denom = p.sum(dim=dims) + target_oh.sum(dim=dims)
-        dice_per_cls = 1. - (2 * inter + eps) / (denom + eps)     # (C,)
-        return dice_per_cls[1:].mean()                            # skip BG
+        p = F.softmax(logits.float(), dim=1)
+        t = target_oh.float()
+        dims = (2, 3, 4)
+        inter = (p * t).sum(dim=dims)
+        p_sum = p.sum(dim=dims)
+        t_sum = t.sum(dim=dims)
+        present = t_sum[:, 1:] > 0
+        if not present.any():
+            return logits.sum() * 0.0
+        dice_bc = 1.0 - (2.0 * inter[:, 1:] + eps) / (p_sum[:, 1:] + t_sum[:, 1:] + eps)
+        return dice_bc[present].mean()
 
-    def _cls_loss_one_scale(self, cls_logits, target):
-        # Weighted CE
-        ce_w = self.ce_w.to(cls_logits.device)
-        ce = F.cross_entropy(cls_logits, target, weight=ce_w, reduction='mean')
-        # Multi-class Dice
-        tgt_oh = F.one_hot(target, NUM_CLASSES).permute(0, 4, 1, 2, 3).float()
-        dice = self._cls_dice(cls_logits, tgt_oh)
-        return ce + dice
+    def _cls_loss_one_scale(self, cls_logits, target_or_probs):
+        ce_w = self.ce_w.to(cls_logits.device).float()
+        logits_f = cls_logits.float()
+        if target_or_probs.ndim == 4:
+            target = target_or_probs.long()
+            ce_per_vox = F.cross_entropy(logits_f, target, weight=ce_w, reduction='none')
+            denom = ce_w[target].sum().clamp(min=1e-8)
+            ce = ce_per_vox.sum() / denom
+            pt = F.softmax(logits_f, dim=1).gather(1, target.unsqueeze(1)).squeeze(1).clamp(min=1e-6, max=1.0)
+            focal_ce = (((1.0 - pt) ** 1.5) * ce_per_vox).sum() / denom
+            tgt_oh = F.one_hot(target, NUM_CLASSES).permute(0, 4, 1, 2, 3).float()
+            dice = self._cls_dice(logits_f, tgt_oh)
+            return (0.5 * ce + 0.5 * focal_ce) + dice
+        tgt_probs = target_or_probs.to(device=cls_logits.device, dtype=torch.float32)
+        w_b = ce_w.view(1, -1, 1, 1, 1)
+        vox_w = (tgt_probs * w_b).sum(dim=1)
+        soft_ce = (-(F.log_softmax(logits_f, dim=1) * tgt_probs * w_b).sum(dim=1)).sum() / vox_w.sum().clamp(min=1e-8)
+        dice = self._cls_dice(logits_f, tgt_probs)
+        return soft_ce + dice
 
     def _cls_loss_deep_sup(self, cls_logits_list, target):
-        ds_weights = DS_WEIGHTS[:len(cls_logits_list)]
+        base_w = DS_WEIGHTS_CLS if len(cls_logits_list) <= len(DS_WEIGHTS_CLS) else DS_WEIGHTS
+        ds_weights = base_w[:len(cls_logits_list)]
         s = sum(ds_weights); ds_weights = [w / s for w in ds_weights]
+        tgt_oh = None
         total = 0.
         for i, logits in enumerate(cls_logits_list):
             if logits.shape[2:] != target.shape[1:]:
-                # downsample target to match this DS scale
-                tgt = F.interpolate(target.unsqueeze(1).float(),
-                                    size=logits.shape[2:],
-                                    mode='nearest').squeeze(1).long()
+                if tgt_oh is None:
+                    tgt_oh = F.one_hot(target, NUM_CLASSES).permute(0, 4, 1, 2, 3).float()
+                tgt = F.adaptive_avg_pool3d(tgt_oh, output_size=logits.shape[2:])
             else:
                 tgt = target
             total = total + ds_weights[i] * self._cls_loss_one_scale(logits, tgt)
@@ -1435,13 +1546,26 @@ def et_branch_loss(et_logit, target):
 # ══════════════════════════════════════════════════════════════════════════════
 #  HD95 / SLIDING WINDOW / POSTPROCESSING / METRICS
 # ══════════════════════════════════════════════════════════════════════════════
-def compute_hd95(pb, gb, spacing=(1.,1.,1.)):
-    pp=np.argwhere(pb).astype(np.float64)*np.array(spacing)
-    gp=np.argwhere(gb).astype(np.float64)*np.array(spacing)
-    if len(pp)==0 and len(gp)==0: return 0.
-    if len(pp)==0 or len(gp)==0:  return np.nan
-    d1=cKDTree(gp).query(pp,workers=1)[0]; d2=cKDTree(pp).query(gp,workers=1)[0]
-    return float(np.percentile(np.concatenate([d1,d2]),95))
+OFFICIAL_REGIONS = ('WT', 'TC', 'ET', 'NET', 'CC', 'ED')
+_REGION_TO_LEGACY = {'ET': 'c1', 'NET': 'c2', 'CC': 'c3', 'ED': 'c4'}
+
+def compute_hd95(pb, gb, spacing=DEFAULT_VOXEL_SPACING):
+    pb = np.asarray(pb, dtype=bool)
+    gb = np.asarray(gb, dtype=bool)
+    if not pb.any() and not gb.any():
+        return 0.0
+    if not pb.any() or not gb.any():
+        return np.nan
+    st = ndimage.generate_binary_structure(3, 1)
+    ps = pb & ~binary_erosion(pb, structure=st)
+    if not ps.any():
+        ps = pb
+    gs = gb & ~binary_erosion(gb, structure=st)
+    if not gs.any():
+        gs = gb
+    d1 = distance_transform_edt(~gb, sampling=spacing)[ps]
+    d2 = distance_transform_edt(~pb, sampling=spacing)[gs]
+    return float(np.percentile(np.concatenate([d1, d2]), 95))
 
 def _gaussian_kernel_3d(patch_size, sigma_scale=0.125):
     """[V12-4] 3-D Gaussian importance map for sliding-window inference."""
@@ -1455,7 +1579,7 @@ def _gaussian_kernel_3d(patch_size, sigma_scale=0.125):
     return torch.from_numpy(g).unsqueeze(0)
 
 @torch.no_grad()
-def sliding_window_inference(model, volume, patch_size=PATCH_SIZE, overlap=HD95_SLIDING_OVERLAP, device=DEVICE):
+def sliding_window_inference(model, volume, patch_size=PATCH_SIZE, overlap=HD95_SLIDING_OVERLAP, device=DEVICE, use_tta=False):
     model.eval(); C,D,H,W=volume.shape; pd,ph,pw=patch_size
     padD=max(0,pd-D); padH=max(0,ph-H); padW=max(0,pw-W)
     if padD or padH or padW:
@@ -1477,8 +1601,8 @@ def sliding_window_inference(model, volume, patch_size=PATCH_SIZE, overlap=HD95_
             for w0 in gs(W2,pw,st[2]):
                 pat=volume[:,d0:d0+pd,h0:h0+ph,w0:w0+pw].unsqueeze(0).to(device)
                 with autocast(device_type=device.type, enabled=(device.type == 'cuda')):
-                    # logits_to_probs handles the dual-head tuple → (B, NUM_CLASSES, ...)
-                    probs=logits_to_probs(model(pat))[0].cpu()
+                    raw_out = predict_tta(model, pat) if use_tta else model(pat)
+                    probs = logits_to_probs(raw_out, use_sigmoid=True)[0].cpu()
                 accum[:,d0:d0+pd,h0:h0+ph,w0:w0+pw]+=probs*gauss
                 weight_sum[:,d0:d0+pd,h0:h0+ph,w0:w0+pw]+=gauss
     res=accum/weight_sum.clamp(min=1e-8)
@@ -1488,12 +1612,17 @@ def sliding_window_inference(model, volume, patch_size=PATCH_SIZE, overlap=HD95_
 
 def _to_np(t): return t.cpu().numpy() if isinstance(t,torch.Tensor) else t
 
-def remove_small(mask,sz,conn=3):
-    arr=_to_np(mask); st=ndimage.generate_binary_structure(3,conn)
-    lb,n=ndimage.label(arr,structure=st)
-    if n==0: return mask
-    sizes=np.bincount(lb.ravel()); keep=sizes>sz; keep[0]=False; clean=keep[lb]
-    return torch.from_numpy(clean.astype(arr.dtype)).to(mask.device) if isinstance(mask,torch.Tensor) else clean
+def remove_small(mask, sz, conn=3):
+    arr = _to_np(mask)
+    st = ndimage.generate_binary_structure(3, conn)
+    lb, n = ndimage.label(arr, structure=st)
+    if n == 0:
+        return mask
+    sizes = np.bincount(lb.ravel())
+    keep = sizes >= sz
+    keep[0] = False
+    clean = keep[lb]
+    return torch.from_numpy(clean.astype(arr.dtype)).to(mask.device) if isinstance(mask, torch.Tensor) else clean
 
 def morph_open(mask):
     arr=_to_np(mask); st=ndimage.generate_binary_structure(3,1)
@@ -1501,188 +1630,359 @@ def morph_open(mask):
     return torch.from_numpy(r.astype(arr.dtype)).to(mask.device) if isinstance(mask,torch.Tensor) else r
 
 @torch.no_grad()
-def postprocess(logits, use_sigmoid=True):
+def postprocess(logits, use_sigmoid=True, already_probs=False):
     """
-    v16 dual-head postprocess:
-        1. logits_to_probs handles the dual-head tuple → returns (B, 5, ...) softmax-gated probs
-        2. argmax → class prediction in {0,1,2,3,4}
-        3. component-size filter per BraTS lesion-wise rule (<50 voxels removed)
-    Returns (pred_label_map, list_of_fp_dicts) — matches v14/v15 signature.
+    v18 dual-head postprocess:
+        1. Obtain (B, 5, ...) probabilities (directly if already_probs else logits_to_probs).
+        2. argmax -> class prediction in {0,1,2,3,4}.
+        3. Filter whole-tumor mask (p > 0) with conn=3 and size >= MIN_COMPONENT_VOXELS;
+           preserve sub-class components inside wt_clean without punching holes.
+    Returns (pred_label_map, list_of_fp_dicts).
     """
-    probs = logits_to_probs(logits)            # (B, 5, ...)
-    pred  = torch.argmax(probs, dim=1)         # (B, ...) in {0,1,2,3,4}
+    probs = logits if already_probs else logits_to_probs(logits, use_sigmoid=use_sigmoid)
+    pred = torch.argmax(probs, dim=1)
     B = pred.shape[0]
     out, fps = [], []
     for b in range(B):
         p = pred[b].clone()
         fp = {}
-        for cls in range(1, NUM_CLASSES):
-            mask = (p == cls)
-            if mask.any():
-                cleaned = remove_small(mask, MIN_COMPONENT_VOXELS)
-                removed = mask & ~cleaned
-                if removed.any():
-                    fp[f'c{cls}'] = fp.get(f'c{cls}', 0) + int(removed.sum().item())
-                p[removed] = 0
-        out.append(p); fps.append(fp)
+        wt_mask = (p > 0)
+        if wt_mask.any():
+            wt_clean = remove_small(wt_mask, MIN_COMPONENT_VOXELS, conn=3)
+            wt_removed = wt_mask & ~wt_clean
+            if wt_removed.any():
+                for cls in range(1, NUM_CLASSES):
+                    cnt = int((wt_removed & (p == cls)).sum().item())
+                    if cnt > 0:
+                        fp[f'c{cls}'] = cnt
+                p[wt_removed] = 0
+        out.append(p)
+        fps.append(fp)
     return torch.stack(out), fps
 
-def compute_nsd(pb,gb,tol=2):
-    st=ndimage.generate_binary_structure(3,1); pb=pb.astype(bool); gb=gb.astype(bool)
-    if not pb.any() and not gb.any(): return 1.
-    if not pb.any() or not gb.any():  return -1.
-    ps=pb&~binary_erosion(pb,structure=st); gs=gb&~binary_erosion(gb,structure=st)
-    if not ps.any() or not gs.any(): return -1.
-    gd=distance_transform_edt(~gb); pd_=distance_transform_edt(~pb)
-    return float(((gd[ps]<=tol).sum()+(pd_[gs]<=tol).sum())/max(1,ps.sum()+gs.sum()))
+def compute_nsd(pb, gb, tol=NSD_TOLERANCE_MM, spacing=DEFAULT_VOXEL_SPACING):
+    pb = np.asarray(pb, dtype=bool)
+    gb = np.asarray(gb, dtype=bool)
+    if not pb.any() and not gb.any():
+        return 1.0
+    if not pb.any() or not gb.any():
+        return 0.0
+    st = ndimage.generate_binary_structure(3, 1)
+    ps = pb & ~binary_erosion(pb, structure=st)
+    if not ps.any():
+        ps = pb
+    gs = gb & ~binary_erosion(gb, structure=st)
+    if not gs.any():
+        gs = gb
+    gd = distance_transform_edt(~gb, sampling=spacing)
+    pd_ = distance_transform_edt(~pb, sampling=spacing)
+    return float(((gd[ps] <= tol).sum() + (pd_[gs] <= tol).sum()) / max(1, int(ps.sum() + gs.sum())))
 
-def brier(p,l): return float(np.mean((p-l.astype(np.float32))**2))
-def ece_fn(p,l,nb=ECE_N_BINS):
-    bins=np.linspace(0,1,nb+1); e=0.; n=len(p)
+def brier(p, l): return float(np.mean((p - l.astype(np.float32)) ** 2))
+def ece_fn(p, l, nb=ECE_N_BINS):
+    bins = np.linspace(0.0, 1.0, nb + 1)
+    e = 0.0
+    n = len(p)
+    if n == 0:
+        return 0.0
     for i in range(nb):
-        ib=(p>=bins[i])&(p<bins[i+1])
-        if ib.sum()>0: e+=(ib.sum()/n)*abs(l[ib].mean()-p[ib].mean())
+        ib = (p >= bins[i]) & (p <= bins[i + 1] if i == nb - 1 else p < bins[i + 1])
+        if ib.sum() > 0:
+            e += (ib.sum() / n) * abs(l[ib].mean() - p[ib].mean())
     return float(e)
 
+def _eval_region_lesion_wise(pred_mask, gt_mask, spacing=DEFAULT_VOXEL_SPACING, tol=NSD_TOLERANCE_MM):
+    pred_mask = np.asarray(pred_mask, dtype=bool)
+    gt_mask = np.asarray(gt_mask, dtype=bool)
+    st = ndimage.generate_binary_structure(3, 3)
+    gl, ng = ndimage.label(gt_mask, structure=st)
+    pl, np_ = ndimage.label(pred_mask, structure=st)
+    size_dice = {'small': [], 'med': [], 'large': []}
+
+    if ng == 0 and np_ == 0:
+        return {
+            'lesion_dice': -1.0, 'lesion_nsd': -1.0, 'lesion_recall': -1.0,
+            'fp_components': 0, 'voxel_dice': -1.0, 'voxel_recall': -1.0,
+            'voxel_precision': -1.0, 'size_dice': size_dice,
+        }
+    if ng == 0 and np_ > 0:
+        return {
+            'lesion_dice': 0.0, 'lesion_nsd': 0.0, 'lesion_recall': -1.0,
+            'fp_components': int(np_), 'voxel_dice': 0.0, 'voxel_recall': -1.0,
+            'voxel_precision': 0.0, 'size_dice': size_dice,
+        }
+
+    inter = float((pred_mask & gt_mask).sum())
+    psum = float(pred_mask.sum())
+    gsum = float(gt_mask.sum())
+    voxel_dice = (2.0 * inter) / (psum + gsum)
+    voxel_recall = inter / gsum
+    voxel_precision = (inter / psum) if psum > 0.0 else 0.0
+
+    D, H, W = gt_mask.shape
+    pad_z = int(math.ceil(tol / max(1e-6, spacing[0]))) + 2
+    pad_y = int(math.ceil(tol / max(1e-6, spacing[1]))) + 2
+    pad_x = int(math.ceil(tol / max(1e-6, spacing[2]))) + 2
+    gl_slices = ndimage.find_objects(gl)
+    pl_slices = ndimage.find_objects(pl) if np_ > 0 else []
+
+    per_gt_dice = []
+    per_gt_nsd = []
+    tp_g = 0
+    for gid in range(1, ng + 1):
+        gc_sl = gl_slices[gid - 1]
+        gc_sub = (gl[gc_sl] == gid)
+        sz = int(gc_sub.sum())
+        matched_pids = set(np.unique(pl[gc_sl][gc_sub]).tolist()) - {0}
+        if not matched_pids:
+            ld_g = 0.0
+            lnsd_g = 0.0
+        else:
+            tp_g += 1
+            z0 = min(gc_sl[0].start, *(pl_slices[pid - 1][0].start for pid in matched_pids))
+            z1 = max(gc_sl[0].stop,  *(pl_slices[pid - 1][0].stop  for pid in matched_pids))
+            y0 = min(gc_sl[1].start, *(pl_slices[pid - 1][1].start for pid in matched_pids))
+            y1 = max(gc_sl[1].stop,  *(pl_slices[pid - 1][1].stop  for pid in matched_pids))
+            x0 = min(gc_sl[2].start, *(pl_slices[pid - 1][2].start for pid in matched_pids))
+            x1 = max(gc_sl[2].stop,  *(pl_slices[pid - 1][2].stop  for pid in matched_pids))
+            cz0 = max(0, z0 - pad_z); cz1 = min(D, z1 + pad_z)
+            cy0 = max(0, y0 - pad_y); cy1 = min(H, y1 + pad_y)
+            cx0 = max(0, x0 - pad_x); cx1 = min(W, x1 + pad_x)
+            gc_crop = (gl[cz0:cz1, cy0:cy1, cx0:cx1] == gid)
+            mp_crop = np.isin(pl[cz0:cz1, cy0:cy1, cx0:cx1], list(matched_pids))
+            mp_sum = int(mp_crop.sum())
+            ld_g = float((2.0 * int((mp_crop & gc_crop).sum())) / (mp_sum + sz))
+            lnsd_g = compute_nsd(mp_crop, gc_crop, tol=tol, spacing=spacing)
+        per_gt_dice.append(ld_g)
+        per_gt_nsd.append(lnsd_g)
+        size_dice['small' if sz < 100 else ('med' if sz < 1000 else 'large')].append(ld_g)
+
+    matched_all = set(np.unique(pl[gt_mask]).tolist()) - {0} if np_ > 0 else set()
+    n_fp = max(0, int(np_) - len(matched_all))
+    denom_les = float(ng + n_fp)
+    return {
+        'lesion_dice': float(sum(per_gt_dice) / denom_les),
+        'lesion_nsd': float(sum(per_gt_nsd) / denom_les),
+        'lesion_recall': float(tp_g / ng),
+        'fp_components': int(n_fp),
+        'voxel_dice': float(voxel_dice),
+        'voxel_recall': float(voxel_recall),
+        'voxel_precision': float(voxel_precision),
+        'size_dice': size_dice,
+    }
+
+def _region_masks_from_labels(arr):
+    tc = np.zeros_like(arr, dtype=bool)
+    for lv in TC_LABELS:
+        tc |= (arr == lv)
+    return {
+        'WT': (arr > 0),
+        'TC': tc,
+        'ET': (arr == ET_LABEL),
+        'NET': (arr == NET_LABEL),
+        'CC': (arr == CC_LABEL),
+        'ED': (arr == ED_LABEL),
+    }
+
+def _eval_single_case_metrics(pred_b, target_b, probs_b=None, spacing=DEFAULT_VOXEL_SPACING):
+    pnp = pred_b.detach().cpu().numpy() if isinstance(pred_b, torch.Tensor) else np.asarray(pred_b)
+    tnp = target_b.detach().cpu().numpy() if isinstance(target_b, torch.Tensor) else np.asarray(target_b)
+    p_masks = _region_masks_from_labels(pnp)
+    g_masks = _region_masks_from_labels(tnp)
+
+    case_cd = {}
+    case_lm = {}
+    for reg in OFFICIAL_REGIONS:
+        ev = _eval_region_lesion_wise(p_masks[reg], g_masks[reg], spacing=spacing, tol=NSD_TOLERANCE_MM)
+        case_cd[reg] = ev['voxel_dice']
+        case_cd[f'{reg}_recall'] = ev['voxel_recall']
+        case_cd[f'{reg}_precision'] = ev['voxel_precision']
+        case_cd[f'{reg}_lesion_dice'] = ev['lesion_dice']
+        case_cd[f'{reg}_lesion_nsd'] = ev['lesion_nsd']
+        case_cd[f'{reg}_lesion_recall'] = ev['lesion_recall']
+        case_cd[f'{reg}_fp_components'] = float(ev['fp_components'])
+
+        case_lm[f'{reg}_lesion_dice'] = ev['lesion_dice']
+        case_lm[f'{reg}_lesion_nsd'] = ev['lesion_nsd']
+        case_lm[f'{reg}_lesion_recall'] = ev['lesion_recall']
+        case_lm[f'{reg}_fp_components'] = float(ev['fp_components'])
+
+        if reg in _REGION_TO_LEGACY:
+            ck = _REGION_TO_LEGACY[reg]
+            case_cd[ck] = ev['voxel_dice']
+            case_cd[f'{ck}_recall'] = ev['voxel_recall']
+            case_cd[f'{ck}_precision'] = ev['voxel_precision']
+            case_cd[f'{ck}_lesion_dice'] = ev['lesion_dice']
+            case_cd[f'{ck}_lesion_nsd'] = ev['lesion_nsd']
+            case_cd[f'{ck}_lesion_recall'] = ev['lesion_recall']
+            case_cd[f'{ck}_fp_components'] = float(ev['fp_components'])
+
+        if reg == 'WT':
+            case_lm['fp_components'] = float(ev['fp_components'])
+            case_lm['lesion_recall'] = ev['lesion_recall']
+            case_lm['wt_nsd'] = ev['lesion_nsd']
+            case_lm['dice_small'] = float(np.mean(ev['size_dice']['small'])) if ev['size_dice']['small'] else -1.0
+            case_lm['dice_med'] = float(np.mean(ev['size_dice']['med'])) if ev['size_dice']['med'] else -1.0
+            case_lm['dice_large'] = float(np.mean(ev['size_dice']['large'])) if ev['size_dice']['large'] else -1.0
+
+    if probs_b is not None:
+        p5 = probs_b.detach().float().cpu().numpy()
+        wt_p = (1.0 - p5[0]).reshape(-1)
+        gw_f = (tnp > 0).reshape(-1).astype(np.float32)
+        case_lm['wt_brier'] = brier(wt_p, gw_f)
+        case_lm['wt_ece'] = ece_fn(wt_p, gw_f)
+
+        et_p = p5[ET_LABEL].reshape(-1)
+        et_f = (tnp == ET_LABEL).reshape(-1).astype(np.float32)
+        case_lm['et_brier'] = case_lm['c1_brier'] = brier(et_p, et_f)
+        case_lm['et_ece'] = case_lm['c1_ece'] = ece_fn(et_p, et_f)
+
+        cc_p = p5[CC_LABEL].reshape(-1)
+        cc_f = (tnp == CC_LABEL).reshape(-1).astype(np.float32)
+        case_lm['c3_brier'] = case_lm['cc_brier'] = brier(cc_p, cc_f)
+        case_lm['c3_ece'] = case_lm['cc_ece'] = ece_fn(cc_p, cc_f)
+
+        ed_p = p5[ED_LABEL].reshape(-1)
+        ed_f = (tnp == ED_LABEL).reshape(-1).astype(np.float32)
+        case_lm['c4_brier'] = case_lm['ed_brier'] = brier(ed_p, ed_f)
+        case_lm['c4_ece'] = case_lm['ed_ece'] = ece_fn(ed_p, ed_f)
+
+        probs_c = torch.clamp(probs_b.detach().float(), 1e-6, 1.0 - 1e-6)
+        ent = -(probs_c * torch.log(probs_c)).sum(dim=0).cpu()
+        c4gt = torch.from_numpy(tnp == ED_LABEL)
+        if c4gt.any():
+            ev_ent = ent[c4gt]
+            case_lm['c4_entropy_mean'] = float(ev_ent.mean().item())
+            case_lm['c4_unc_frac'] = float((ev_ent > ENTROPY_THRESHOLD).float().mean().item())
+        else:
+            case_lm['c4_entropy_mean'] = -1.0
+            case_lm['c4_unc_frac'] = -1.0
+    else:
+        for ck in ('wt_brier', 'wt_ece', 'et_brier', 'et_ece', 'c1_brier', 'c1_ece',
+                   'c3_brier', 'c3_ece', 'cc_brier', 'cc_ece', 'c4_brier', 'c4_ece',
+                   'ed_brier', 'ed_ece', 'c4_entropy_mean', 'c4_unc_frac'):
+            case_lm[ck] = -1.0
+
+    valid_reg_dice = [case_cd[r] for r in OFFICIAL_REGIONS if case_cd[r] >= -0.5]
+    case_md = float(np.mean(valid_reg_dice)) if valid_reg_dice else 0.0
+    return {'dice': case_md, 'class_dice': case_cd, 'lesion': case_lm}
+
+def _aggregate_case_metrics(per_case_list):
+    if not per_case_list:
+        return 0.0, {}, {}
+    cd = {}
+    for k in per_case_list[0]['class_dice']:
+        vals = [c['class_dice'][k] for c in per_case_list if c['class_dice'].get(k, -9.0) >= -0.5]
+        cd[k] = float(np.mean(vals)) if vals else -1.0
+    lm = {}
+    for k in per_case_list[0]['lesion']:
+        vals = [c['lesion'][k] for c in per_case_list if c['lesion'].get(k, -9.0) >= -0.5]
+        lm[k] = float(np.mean(vals)) if vals else -1.0
+    valid_ds = [cd[r] for r in OFFICIAL_REGIONS if cd.get(r, -1.0) >= -0.5]
+    md = float(np.mean(valid_ds)) if valid_ds else 0.0
+    return md, cd, lm
+
 @torch.no_grad()
-def calculate_metrics(logits_or_pred, target, already_argmaxed=False, use_sigmoid=True):
+def calculate_metrics(logits_or_pred, target, already_argmaxed=False, use_sigmoid=True,
+                      already_probs=False, spacing=DEFAULT_VOXEL_SPACING, return_per_case=False):
     """
-    v16: compute Dice/Recall/Precision per class AND per region (WT, TC, ET).
-    - If `already_argmaxed`, `logits_or_pred` is a label map (post-processed output).
-    - Otherwise it's a tuple (wt_logit, cls_logit) from the dual-head model.
+    v18: per-case 6-region ('WT', 'TC', 'ET', 'NET', 'CC', 'ED') voxel & lesion-wise
+    Dice/NSD/Recall/Precision evaluation (no +1e-5 smoothing, conn=3, native spacing).
     """
     if already_argmaxed:
-        pred  = logits_or_pred
+        pred = logits_or_pred
         probs = None
+    elif already_probs:
+        probs = logits_or_pred
+        pred = torch.argmax(probs, dim=1)
     else:
-        probs = logits_to_probs(logits_or_pred)        # (B, 5, ...)  softmax-gated
-        pred  = torch.argmax(probs, dim=1)             # (B, ...)
+        probs = logits_to_probs(logits_or_pred, use_sigmoid=use_sigmoid)
+        pred = torch.argmax(probs, dim=1)
 
-    cd = {}; ds = []
-    # Per-raw-class Dice/Recall/Precision
-    for cls in range(1, NUM_CLASSES):
-        key = f'c{cls}'
-        pc = (pred == cls).float(); tc = (target == cls).float()
-        if tc.sum() > 0:
-            inter = (pc * tc).sum()
-            d  = float((2*inter + 1e-5) / (pc.sum() + tc.sum() + 1e-5))
-            r  = float((inter + 1e-5)   / (tc.sum() + 1e-5))
-            pr = float((inter + 1e-5)   / (pc.sum() + 1e-5)) if pc.sum() > 0 else 0.
-            ds.append(d); cd[key] = d
-            cd[f'{key}_recall'] = r; cd[f'{key}_precision'] = pr
-        else:
-            cd[key] = cd[f'{key}_recall'] = cd[f'{key}_precision'] = -1.
+    if pred.ndim == 3:
+        pred = pred.unsqueeze(0)
+    if target.ndim == 3:
+        target = target.unsqueeze(0)
+    if probs is not None and probs.ndim == 4:
+        probs = probs.unsqueeze(0)
 
-    # WT
-    pw = (pred > 0).float(); tw = (target > 0).float()
-    if tw.sum() > 0:
-        inter = (pw * tw).sum()
-        cd['WT']           = float((2*inter+1e-5) / (pw.sum()+tw.sum()+1e-5))
-        cd['WT_recall']    = float((inter+1e-5)   / (tw.sum()+1e-5))
-        cd['WT_precision'] = float((inter+1e-5)   / (pw.sum()+1e-5)) if pw.sum()>0 else 0.
-    else:
-        cd['WT'] = cd['WT_recall'] = cd['WT_precision'] = -1.
-
-    # TC (using configured TC_LABELS — verified for BraTS-PED 2024)
-    tc_pred = torch.zeros_like(pred, dtype=torch.bool)
-    tc_tgt  = torch.zeros_like(target, dtype=torch.bool)
-    for lv in TC_LABELS:
-        tc_pred |= (pred == lv); tc_tgt |= (target == lv)
-    pt = tc_pred.float(); tt = tc_tgt.float()
-    if tt.sum() > 0:
-        inter = (pt * tt).sum()
-        cd['TC']           = float((2*inter+1e-5) / (pt.sum()+tt.sum()+1e-5))
-        cd['TC_recall']    = float((inter+1e-5)   / (tt.sum()+1e-5))
-        cd['TC_precision'] = float((inter+1e-5)   / (pt.sum()+1e-5)) if pt.sum()>0 else 0.
-    else:
-        cd['TC'] = cd['TC_recall'] = cd['TC_precision'] = -1.
-
-    # ET (using ET_LABEL)
-    pe = (pred == ET_LABEL).float(); te = (target == ET_LABEL).float()
-    if te.sum() > 0:
-        inter = (pe * te).sum()
-        cd['ET']        = float((2*inter+1e-5) / (pe.sum()+te.sum()+1e-5))
-        cd['ET_recall'] = float((inter+1e-5)   / (te.sum()+1e-5))
-    else:
-        cd['ET'] = cd['ET_recall'] = -1.
-
-    lm = _lesion_metrics(pred, target, probs, use_sigmoid=True)
-    valid_ds = [v for v in ds if v >= 0]
-    return float(np.mean(valid_ds)) if valid_ds else 0., cd, lm
-
-def _lesion_metrics(pred, target, probs=None, use_sigmoid=True):
-    st=ndimage.generate_binary_structure(3,2); tfp=0; ttp=0; tgt=0
-    nsd_v=[]; bwt=[]; ewt=[]; bc3=[]; ec3=[]; bc4=[]; ec4=[]
-    sdice={'small':[],'med':[],'large':[]}; ent4m=[]; ent4u=[]
+    per_case_list = []
     for b in range(pred.shape[0]):
-        pnp=pred[b].cpu().numpy(); tnp=target[b].cpu().numpy()
-        pw=(pnp>0); gw=(tnp>0)
-        pl,np_=ndimage.label(pw,structure=st); gl,ng=ndimage.label(gw,structure=st)
-        tgt+=ng; tfp+=sum(1 for pid in range(1,np_+1) if not ((pl==pid)&gw).any())
-        ttp+=sum(1 for gid in range(1,ng+1)  if ((gl==gid)&pw).any())
-        for gid in range(1,ng+1):
-            gc=gl==gid; sz=gc.sum(); dv=(2*(pw&gc).sum()+1e-5)/(sz+pw[gc].sum()+1e-5)
-            sdice['small' if sz<100 else ('med' if sz<1000 else 'large')].append(float(dv))
-        ns=compute_nsd(pw,gw)
-        if ns>=0: nsd_v.append(ns)
-        if probs is not None:
-            p5 = probs[b].cpu().numpy()        # (NUM_CLASSES, ...) — softmax-gated probs
-            # v17 channel layout: 0=BG, 1=c1(ET), 2=c2(NET), 3=c3(CC), 4=c4(ED)
-            wt_p = 1.0 - p5[0]                 # WT prob = 1 - BG prob
-            bwt.append(brier(wt_p.flatten(),  gw.flatten().astype(np.float32)))
-            ewt.append(ece_fn(wt_p.flatten(), gw.flatten().astype(np.float32)))
-            et_p = p5[ET_LABEL]                # ET probability (channel = ET_LABEL)
-            bc3.append(brier(et_p.flatten(),  (tnp == ET_LABEL).flatten().astype(np.float32)))
-            ec3.append(ece_fn(et_p.flatten(), (tnp == ET_LABEL).flatten().astype(np.float32)))
-            c4_p = p5[4]                       # c4 probability (channel 4)
-            bc4.append(brier(c4_p.flatten(),  (tnp == 4).flatten().astype(np.float32)))
-            ec4.append(ece_fn(c4_p.flatten(), (tnp == 4).flatten().astype(np.float32)))
-            # Per-voxel entropy of the softmax (real entropy now, not a stub)
-            probs_b = torch.clamp(probs[b], 1e-6, 1 - 1e-6)
-            ent = -(probs_b * torch.log(probs_b)).sum(dim=0)
-            c4gt = torch.from_numpy(tnp == 4).to(probs.device)
-            if c4gt.sum() > 0:
-                ev = ent[c4gt]
-                ent4m.append(ev.mean().item())
-                ent4u.append((ev > ENTROPY_THRESHOLD).float().mean().item())
-    m=lambda v: float(np.mean(v)) if v else -1.
-    return {'fp_components':tfp/max(1,pred.shape[0]),'lesion_recall':ttp/max(1,tgt),
-            'wt_nsd':m(nsd_v),'wt_brier':m(bwt),'wt_ece':m(ewt),
-            'c3_brier':m(bc3),'c3_ece':m(ec3),'c4_brier':m(bc4),'c4_ece':m(ec4),
-            'dice_small':m(sdice['small']),'dice_med':m(sdice['med']),'dice_large':m(sdice['large']),
-            'c4_entropy_mean':m(ent4m),'c4_unc_frac':m(ent4u)}
+        pb = probs[b] if probs is not None else None
+        per_case_list.append(_eval_single_case_metrics(pred[b], target[b], probs_b=pb, spacing=spacing))
 
-def combined_score(cd):
-    """v17: same four-class weighting as v16, but reads raw-indexed keys (c1..c4)
-    directly instead of the 'ET' alias. v16's 'ET' key was ET_LABEL-derived and pointed
-    at raw label 3 (see V17-1/V17-3 in the module docstring); now that ET_LABEL correctly
-    points at raw label 1, reading cd['ET'] here would silently duplicate cd['c1'] and
-    drop raw label 3 out of the score. Using 'c3' directly keeps this formula's actual
-    behavior identical to what v16 was really computing (just correctly named now)."""
-    def gv(k):
-        v = cd.get(k, -1.)
-        return max(0., v) if v >= -0.5 else 0.
-    return (0.20*gv('WT')      + 0.20*gv('TC')      + 0.20*gv('c3')
-          + 0.15*gv('c1')      + 0.10*gv('c2')      + 0.15*gv('c4'))
+    md, cd, lm = _aggregate_case_metrics(per_case_list)
+    if return_per_case:
+        return md, cd, lm, per_case_list
+    return md, cd, lm
 
-def floor_ok(cd):
-    """v17: WT_recall floor (unchanged from v16) PLUS a minimal per-class 'not dead'
-    floor on the three raw tumor sub-classes (c1=ET, c2=NET, c3=CC) whenever present in
-    this validation batch. v16 only gated on WT_recall (MIN_C1_DICE_TO_SAVE was explicitly
-    left at 0.0, comment: "don't gate on c1 floor yet") — which structurally allowed a
-    checkpoint to be marked "best" via WT/TC/CC gains alone while a sub-class sat at
-    Dice=0.0 for the whole run. See V17-4 in the module docstring. This floor is
-    deliberately lenient (just "not exactly zero", not a target value) and skips any
-    class absent from this batch (cd[key]==-1) so it doesn't block legitimate early
-    checkpoints on validation-patch coverage gaps."""
-    wr = cd.get('WT_recall', -1.)
+def _lesion_metrics(pred, target, probs=None, use_sigmoid=True, spacing=DEFAULT_VOXEL_SPACING):
+    if probs is not None:
+        cases = [_eval_single_case_metrics(pred[b], target[b], probs_b=probs[b], spacing=spacing) for b in range(pred.shape[0])]
+        _, _, lm = _aggregate_case_metrics(cases)
+        return lm
+    _, _, lm = calculate_metrics(pred, target, already_argmaxed=True, use_sigmoid=use_sigmoid, spacing=spacing)
+    return lm
+
+def combined_score(cd, lm=None):
+    """
+    Official 6-region lesion-wise score over ('WT', 'TC', 'ET', 'NET', 'CC', 'ED'):
+    0.5 * mean(valid_lesion_dice) + 0.5 * mean(valid_lesion_nsd).
+    Absent-both regions (-1.0) are excluded from numerator and denominator;
+    empty-GT FPs (0.0) remain 0.0 in numerator and +1 in denominator.
+    Falls back to 6-region voxel Dice when lm is None and no *_lesion_dice keys exist.
+    """
+    src = lm if lm is not None else cd
+    ld_vals = []
+    lnsd_vals = []
+    has_lesion_keys = False
+    for reg in OFFICIAL_REGIONS:
+        k_ld = f'{reg}_lesion_dice'
+        k_nsd = f'{reg}_lesion_nsd'
+        if (src is not None and k_ld in src) or (cd is not None and k_ld in cd):
+            has_lesion_keys = True
+        v_ld = src.get(k_ld, cd.get(k_ld, -1.0) if cd else -1.0) if src is not None else -1.0
+        v_nsd = src.get(k_nsd, cd.get(k_nsd, -1.0) if cd else -1.0) if src is not None else -1.0
+        if v_ld >= -0.5:
+            ld_vals.append(max(0.0, float(v_ld)))
+        if v_nsd >= -0.5:
+            lnsd_vals.append(max(0.0, float(v_nsd)))
+    if has_lesion_keys:
+        if not ld_vals and not lnsd_vals:
+            return 0.0
+        m_ld = float(np.mean(ld_vals)) if ld_vals else 0.0
+        m_nsd = float(np.mean(lnsd_vals)) if lnsd_vals else 0.0
+        return 0.5 * m_ld + 0.5 * m_nsd
+
+    fallback_keys = (('WT',), ('TC',), ('ET', 'c1'), ('NET', 'c2'), ('CC', 'c3'), ('ED', 'c4'))
+    vals = []
+    for ks in fallback_keys:
+        v = -1.0
+        for k in ks:
+            if cd and k in cd:
+                v = cd[k]
+                break
+        if v >= -0.5:
+            vals.append(max(0.0, float(v)))
+    return float(np.mean(vals)) if vals else 0.0
+
+def floor_ok(cd, lm=None):
+    """
+    Require WT_recall >= MIN_WT_RECALL_TO_SAVE (when present), and all present
+    sub-classes in ('c1', 'c2', 'c3', 'c4') > MIN_C1_DICE_TO_SAVE, with at least
+    one sub-class present.
+    """
+    wr = cd.get('WT_recall', -1.0)
     if not (wr >= MIN_WT_RECALL_TO_SAVE if wr >= -0.5 else False):
         return False
-    for key in ('c1', 'c2', 'c3'):
-        v = cd.get(key, -1.)
-        if v >= -0.5 and v <= MIN_C1_DICE_TO_SAVE:
-            return False
-    return True
+    any_present = False
+    for key in ('c1', 'c2', 'c3', 'c4'):
+        v = cd.get(key, -1.0)
+        if v >= -0.5:
+            any_present = True
+            if v <= MIN_C1_DICE_TO_SAVE:
+                return False
+    return any_present
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  VISUALISATION
@@ -1963,16 +2263,20 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 use_et_branch=False, use_consistency=False, total_epochs=None,
                 _gn_ema_state=None, log_batch_interval=None, max_consecutive_ooms=None):
     """
-    v14: single coherent region-based loss, no aux losses, no consistency,
-    no ET branch. Keeps adaptive grad-norm spike detection from v13.
+    v14/v18: single coherent region-based loss, no aux losses, no consistency,
+    no ET branch. Keeps adaptive grad-norm spike detection with warmup/first-step safety,
+    averaged accumulation window loss, tail-flush gradient scaling, and main-process histograms.
     """
     if _gn_ema_state is None:
-        _gn_ema_state = {'ema': 1.0}
+        _gn_ema_state = {'ema': 1.0, 'seeded': False}
     if log_batch_interval is None:
         log_batch_interval = LOG_BATCH_INTERVAL
     if max_consecutive_ooms is None:
         max_consecutive_ooms = MAX_CONSECUTIVE_OOMS
-    gn_ema = _gn_ema_state.get('ema', 1.0)
+    gn_ema = float(_gn_ema_state.get('ema', 1.0))
+    seeded = bool(_gn_ema_state.get('seeded', False))
+    eff_total = total_epochs if (total_epochs is not None and total_epochs > 0) else EPOCHS
+    eff_warmup = min(WARMUP_EPOCHS, max(1, eff_total // 6))
 
     is_tty = sys.stdout.isatty()
     use_amp = (device is not None and getattr(device, "type", "") == "cuda")
@@ -1981,8 +2285,9 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
     model.train()
     totals = defaultdict(float)
     n_up = 0; n_oom = 0; n_grad_skip = 0
-    consecutive_oom = 0; accum_pending = 0
+    consecutive_oom = 0; accum_pending = 0; accum_loss_sum = 0.0
     last_loss_val = 0.0; last_gn = 0.0
+    c1_hist = []; c4_hist = []
     t_ep_start = time.perf_counter()
     try:
         n_batches = len(loader)
@@ -1992,29 +2297,42 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
     pbar = tqdm(loader, desc=f"Epoch {epoch:3d} [train]", disable=(not is_tty))
     optimizer.zero_grad(set_to_none=True)
 
-    def _run_optimizer_step(loss_val_scaled):
-        nonlocal gn_ema, n_up, n_grad_skip, accum_pending, last_gn
+    def _run_optimizer_step(loss_val_scaled, grad_scale=1.0):
+        nonlocal gn_ema, seeded, n_up, n_grad_skip, accum_pending, accum_loss_sum, last_gn
         scaler.unscale_(optimizer)
+        if grad_scale != 1.0:
+            for p in model.parameters():
+                if p.grad is not None:
+                    p.grad.mul_(grad_scale)
         gn = sum(p.grad.data.norm(2).item() ** 2
                  for p in model.parameters() if p.grad is not None) ** 0.5
-        if math.isfinite(gn):
-            gn_ema = GRAD_NORM_EMA_ALPHA * gn_ema + (1 - GRAD_NORM_EMA_ALPHA) * gn
-        spike = (not math.isfinite(gn)) or (gn > GRAD_NORM_SPIKE_MULT * gn_ema and gn > GRAD_CLIP)
-        if spike:
-            print(f"\n  [GRAD-GUARD] ep{epoch}: "
-                  f"gn={'INF' if not math.isfinite(gn) else f'{gn:.2f}'} "
-                  f"(ema={gn_ema:.2f}) — skip")
+        if not math.isfinite(gn):
+            print(f"\n  [GRAD-GUARD] ep{epoch}: gn=INF (ema={gn_ema:.2f}) — skip")
             scaler.update(); optimizer.zero_grad(set_to_none=True)
             n_grad_skip += 1
         else:
-            torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
-            scaler.step(optimizer); scaler.update()
-            optimizer.zero_grad(set_to_none=True)
-            totals['gn'] += gn
-            totals['seg'] += loss_val_scaled
-            n_up += 1
+            if not seeded:
+                gn_ema = gn
+                seeded = True
+                spike = False
+            else:
+                spike = (epoch > eff_warmup) and (gn > GRAD_NORM_SPIKE_MULT * gn_ema and gn > GRAD_CLIP)
+                if not spike:
+                    gn_ema = GRAD_NORM_EMA_ALPHA * gn_ema + (1.0 - GRAD_NORM_EMA_ALPHA) * gn
+            if spike:
+                print(f"\n  [GRAD-GUARD] ep{epoch}: gn={gn:.2f} (ema={gn_ema:.2f}) — skip")
+                scaler.update(); optimizer.zero_grad(set_to_none=True)
+                n_grad_skip += 1
+            else:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
+                scaler.step(optimizer); scaler.update()
+                optimizer.zero_grad(set_to_none=True)
+                totals['gn'] += gn
+                totals['seg'] += loss_val_scaled
+                n_up += 1
         last_gn = gn
         accum_pending = 0
+        accum_loss_sum = 0.0
         return gn
 
     for bi, (inputs, targets) in enumerate(pbar):
@@ -2028,18 +2346,31 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
             if not torch.isfinite(loss):
                 optimizer.zero_grad(set_to_none=True)
                 accum_pending = 0
+                accum_loss_sum = 0.0
                 consecutive_oom = 0
                 continue
 
             scaler.scale(loss).backward()
             consecutive_oom = 0
             accum_pending += 1
-            last_loss_val = float(loss.item()) * ACCUM_STEPS
+            accum_loss_sum += float(loss.item()) * ACCUM_STEPS
+            last_loss_val = accum_loss_sum / max(1, accum_pending)
+
+            with torch.no_grad():
+                c1_cnts = (targets == ET_LABEL).sum(dim=(1, 2, 3))
+                c4_cnts = (targets == CC_LABEL).sum(dim=(1, 2, 3))
+                for cnt in c1_cnts.tolist():
+                    if cnt > 0:
+                        c1_hist.append(int(cnt))
+                for cnt in c4_cnts.tolist():
+                    if cnt > 0:
+                        c4_hist.append(int(cnt))
 
             if accum_pending >= ACCUM_STEPS:
-                gn = _run_optimizer_step(last_loss_val)
+                window_loss = accum_loss_sum / max(1, accum_pending)
+                gn = _run_optimizer_step(window_loss, grad_scale=1.0)
                 if is_tty:
-                    pbar.set_postfix(loss=f'{last_loss_val:.3f}',
+                    pbar.set_postfix(loss=f'{window_loss:.3f}',
                                      gn=f'{gn:.2f}' if math.isfinite(gn) else 'INF',
                                      ema=f'{gn_ema:.2f}')
 
@@ -2060,6 +2391,7 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
             gc.collect()
             optimizer.zero_grad(set_to_none=True)
             accum_pending = 0
+            accum_loss_sum = 0.0
             n_oom += 1
             consecutive_oom += 1
             print(f"  [OOM] ep{epoch} bi={bi} skipped (consecutive={consecutive_oom}/{max_consecutive_ooms})")
@@ -2070,7 +2402,9 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 )
 
     if accum_pending > 0:
-        _run_optimizer_step(last_loss_val)
+        window_loss = accum_loss_sum / max(1, accum_pending)
+        grad_scale = float(ACCUM_STEPS) / float(accum_pending)
+        _run_optimizer_step(window_loss, grad_scale=grad_scale)
 
     if n_up == 0:
         raise RuntimeError(
@@ -2079,52 +2413,112 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
         )
 
     _gn_ema_state['ema'] = gn_ema
+    _gn_ema_state['seeded'] = seeded
     n = max(1, n_up)
     out = {k: v / n for k, v in totals.items()}
     out.update({'meta': 0., 'supcon': 0., 'topo': 0., 'ent': 0.,
                 'struct': 0., 'frag': 0., 'et_b': -1., 'consist': -1.,
                 'dis': -1., 'aux_scale_ep': 0., 'gn_ema': gn_ema,
-                'n_up': n_up, 'n_oom': n_oom, 'n_grad_skip': n_grad_skip})
+                'n_up': n_up, 'n_oom': n_oom, 'n_grad_skip': n_grad_skip,
+                'c1_hist': c1_hist, 'c4_hist': c4_hist})
     return out
 
 # ══════════════════════════════════════════════════════════════════════════════
 @torch.no_grad()
-def validate_hd95(model, val_files, device, n=HD95_EVAL_N_CASES, epoch=0):
+def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, dataset_cache=None):
     model.eval()
-    print(f"\n  [HD95 ep={epoch}] sliding-window {min(n,len(val_files))} vols…")
-    res=defaultdict(list)
-    for path in val_files[:n]:
+    eval_files = val_files[:n] if (n is not None and n > 0) else list(val_files)
+    print(f"\n  [FULL-VAL ep={epoch}] sliding-window {len(eval_files)} vols (tta={use_tta})…")
+    cases = []
+    hd_lists = {reg: [] for reg in OFFICIAL_REGIONS}
+    n_empty_gt_fp = {reg: 0 for reg in OFFICIAL_REGIONS}
+    n_missed_fn = {reg: 0 for reg in OFFICIAL_REGIONS}
+
+    for path in eval_files:
         try:
-            raw=torch.load(path,map_location='cpu',weights_only=False)
-            img=raw['image'].float(); gt=raw['label'].long().numpy(); del raw; gc.collect()
-            pm=sliding_window_inference(model,nnunet_normalization(img),device=device)
-            # v16: pm is (NUM_CLASSES, D, H, W) softmax-gated probabilities; argmax directly
-            pred = torch.argmax(pm, dim=0).numpy()
-            for cls in range(1,NUM_CLASSES):
-                pb=(pred==cls); gb=(gt==cls)
-                # v15 fix: skip cases with NO ground-truth voxels for this class —
-                # otherwise the (0 + ε)/(0 + ε) = 1 artifact inflates the mean
-                # to e.g. 0.40 when reality is "GT was empty for most cases".
-                if not gb.any():
+            if dataset_cache is not None:
+                loaded = dataset_cache._load(path)
+                if loaded is None:
                     continue
-                inter=(pb&gb).sum(); union=pb.sum()+gb.sum()
-                res[f'c{cls}_dice'].append(float((2*inter+1e-5)/(union+1e-5)))
-                hd=compute_hd95(pb,gb)
-                if not np.isnan(hd): res[f'c{cls}_hd95'].append(hd)
-            pbwt=(pred>0); gbwt=(gt>0)
-            if gbwt.any():
-                inter=(pbwt&gbwt).sum(); union=pbwt.sum()+gbwt.sum()
-                res['wt_dice'].append(float((2*inter+1e-5)/(union+1e-5)))
-                hd=compute_hd95(pbwt,gbwt)
-                if not np.isnan(hd): res['wt_hd95'].append(hd)
-        except Exception as e: print(f"  [HD95] {os.path.basename(path)}: {e}")
-    summ={k:float(np.mean(v)) for k,v in res.items() if v}
-    print(f"  [HD95] WT Dice={summ.get('wt_dice',-1):.4f}  HD95={summ.get('wt_hd95',-1):.1f}mm")
-    # v17: official BraTS-PEDs 2025 class names (v15's names here were wrong, see V17-1)
-    for cn,ln in [('c1','ET'),('c2','NET'),('c3','CC'),('c4','ED')]:
-        n_eval = len(res.get(f'{cn}_dice', []))
-        print(f"  [HD95] {cn}/{ln} Dice={summ.get(f'{cn}_dice',-1):.4f}  "
-              f"HD95={summ.get(f'{cn}_hd95',-1):.1f}mm  (n_eval={n_eval})")
+                img_norm, gt_t = loaded
+                spacing = dataset_cache.get_spacing(path)
+            else:
+                raw = torch.load(path, map_location='cpu', weights_only=False)
+                spacing = _extract_spacing(raw)
+                img_norm = nnunet_normalization(raw['image'].float())
+                gt_t = raw['label'].long()
+                del raw
+                gc.collect()
+
+            pm = sliding_window_inference(
+                model, img_norm, patch_size=PATCH_SIZE,
+                overlap=HD95_SLIDING_OVERLAP, device=device, use_tta=use_tta,
+            )
+            cleaned_t, _ = postprocess(pm.unsqueeze(0), already_probs=True)
+            pred_t = cleaned_t[0]
+            cases.append(_eval_single_case_metrics(pred_t, gt_t, probs_b=pm, spacing=spacing))
+
+            pred_np = pred_t.cpu().numpy()
+            gt_np = gt_t.cpu().numpy()
+            p_masks = _region_masks_from_labels(pred_np)
+            g_masks = _region_masks_from_labels(gt_np)
+            for reg in OFFICIAL_REGIONS:
+                pb = p_masks[reg]
+                gb = g_masks[reg]
+                if not gb.any() and not pb.any():
+                    continue
+                if not gb.any() and pb.any():
+                    n_empty_gt_fp[reg] += 1
+                    continue
+                if gb.any() and not pb.any():
+                    n_missed_fn[reg] += 1
+                    continue
+                hd = compute_hd95(pb, gb, spacing=spacing)
+                if not np.isnan(hd):
+                    hd_lists[reg].append(hd)
+        except Exception as e:
+            print(f"  [FULL-VAL] {os.path.basename(path)}: {e}")
+
+    full_md, full_cd, full_lm = _aggregate_case_metrics(cases)
+    cs = combined_score(full_cd, full_lm)
+    fok = floor_ok(full_cd, full_lm)
+    summ = {
+        'wt_dice': full_cd.get('WT', -1.0),
+        'tc_dice': full_cd.get('TC', -1.0),
+        'c1_dice': full_cd.get('c1', -1.0),
+        'c2_dice': full_cd.get('c2', -1.0),
+        'c3_dice': full_cd.get('c3', -1.0),
+        'c4_dice': full_cd.get('c4', -1.0),
+        'wt_nsd': full_lm.get('WT_lesion_nsd', -1.0),
+        'tc_nsd': full_lm.get('TC_lesion_nsd', -1.0),
+        'c1_nsd': full_lm.get('ET_lesion_nsd', -1.0),
+        'c2_nsd': full_lm.get('NET_lesion_nsd', -1.0),
+        'c3_nsd': full_lm.get('CC_lesion_nsd', -1.0),
+        'c4_nsd': full_lm.get('ED_lesion_nsd', -1.0),
+        'wt_hd95': float(np.mean(hd_lists['WT'])) if hd_lists['WT'] else -1.0,
+        'tc_hd95': float(np.mean(hd_lists['TC'])) if hd_lists['TC'] else -1.0,
+        'c1_hd95': float(np.mean(hd_lists['ET'])) if hd_lists['ET'] else -1.0,
+        'c2_hd95': float(np.mean(hd_lists['NET'])) if hd_lists['NET'] else -1.0,
+        'c3_hd95': float(np.mean(hd_lists['CC'])) if hd_lists['CC'] else -1.0,
+        'c4_hd95': float(np.mean(hd_lists['ED'])) if hd_lists['ED'] else -1.0,
+        'n_empty_gt_fp': n_empty_gt_fp,
+        'n_missed_fn': n_missed_fn,
+        'dice': full_md,
+        'class_dice': full_cd,
+        'lesion': full_lm,
+        'combined_score': cs,
+        'floor_ok': fok,
+        'n_cases': len(cases),
+    }
+    print(f"  [FULL-VAL] n={len(cases)}  CombScore={cs:.4f}  Floor={'✓' if fok else '✗'}  "
+          f"WT LesDice={full_lm.get('WT_lesion_dice', -1.0):.4f}  WT NSD={summ['wt_nsd']:.4f}  "
+          f"HD95={summ['wt_hd95']:.1f}mm")
+    for reg, cn in [('WT', 'WT'), ('TC', 'TC'), ('ET', 'c1'), ('NET', 'c2'), ('CC', 'c3'), ('ED', 'c4')]:
+        hd_k = {'WT': 'wt_hd95', 'TC': 'tc_hd95', 'ET': 'c1_hd95', 'NET': 'c2_hd95', 'CC': 'c3_hd95', 'ED': 'c4_hd95'}[reg]
+        print(f"  [FULL-VAL] {cn}/{reg:<3} LesDice={full_lm.get(f'{reg}_lesion_dice', -1.0):.4f}  "
+              f"LesNSD={full_lm.get(f'{reg}_lesion_nsd', -1.0):.4f}  "
+              f"VoxDice={full_cd.get(reg, -1.0):.4f}  HD95={summ.get(hd_k, -1.0):.1f}mm  "
+              f"fp_empty={n_empty_gt_fp[reg]}  fn_miss={n_missed_fn[reg]}")
     return summ
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2135,42 +2529,32 @@ def validate(model, loader, criterion, device, use_tta=False):
     model.eval()
     use_amp = (device is not None and getattr(device, "type", "") == "cuda")
     non_blocking = use_amp
-    tot_loss=0.; raw_cd=defaultdict(list); post_cd=defaultdict(list)
-    raw_lm=[]; post_lm=[]; raw_md=[]; post_md=[]
-    for inputs,targets in tqdm(loader,desc="             [val] ",leave=False,disable=(not sys.stdout.isatty())):
-        inputs=inputs.to(device,non_blocking=non_blocking); targets=targets.to(device,non_blocking=non_blocking)
+    tot_loss = 0.0
+    total_samples = 0
+    raw_cases = []
+    post_cases = []
+    for inputs, targets in tqdm(loader, desc="             [val] ", leave=False, disable=(not sys.stdout.isatty())):
+        B = int(inputs.shape[0])
+        inputs = inputs.to(device, non_blocking=non_blocking)
+        targets = targets.to(device, non_blocking=non_blocking)
         with autocast(device_type=device.type, enabled=use_amp):
-            out=predict_tta(model,inputs) if use_tta else model(inputs)
-            loss=criterion(out,targets)
-        tot_loss+=loss.item()
-        md,cd,lm=calculate_metrics(out,targets,use_sigmoid=model.use_sigmoid)
-        raw_md.append(md)
-        for k,v in cd.items():
-            if v>-0.5: raw_cd[k].append(v)
-        raw_lm.append(lm)
-        cleaned,fp_stats=postprocess(out,model.use_sigmoid)
-        for b in range(inputs.shape[0]):
-            hard_negative_miner.update(inputs[b].cpu(),targets[b].cpu(),sum(fp_stats[b].values()))
-        md_p,cd_p,lm_p=calculate_metrics(cleaned,targets,already_argmaxed=True,use_sigmoid=model.use_sigmoid)
-        post_md.append(md_p)
-        for k,v in cd_p.items():
-            if v>-0.5: post_cd[k].append(v)
-        post_lm.append(lm_p)
+            out = predict_tta(model, inputs) if use_tta else model(inputs)
+            loss = criterion(out, targets)
+        tot_loss += float(loss.item()) * B
+        total_samples += B
+        _, _, _, r_cases = calculate_metrics(out, targets, use_sigmoid=model.use_sigmoid, return_per_case=True)
+        raw_cases.extend(r_cases)
+        cleaned, _ = postprocess(out, model.use_sigmoid)
+        _, _, _, p_cases = calculate_metrics(cleaned, targets, already_argmaxed=True, use_sigmoid=model.use_sigmoid, return_per_case=True)
+        post_cases.extend(p_cases)
 
-    def avg(d):
-        return {k:float(np.mean(v)) if v else -1. for k,v in d.items()}
-    def avg_lm(lst):
-        if not lst: return {}
-        out={}
-        for k in lst[0]:
-            vals=[x[k] for x in lst if x.get(k,-9)>-0.5]
-            out[k]=float(np.mean(vals)) if vals else -1.
-        return out
-    L=len(loader) or 1
-    return ({'loss':tot_loss/L,'dice':float(np.mean(raw_md)) if raw_md else 0.,
-             'class_dice':avg(raw_cd),'lesion':avg_lm(raw_lm)},
-            {'loss':tot_loss/L,'dice':float(np.mean(post_md)) if post_md else 0.,
-             'class_dice':avg(post_cd),'lesion':avg_lm(post_lm)})
+    raw_md, raw_cd, raw_lm = _aggregate_case_metrics(raw_cases)
+    post_md, post_cd, post_lm = _aggregate_case_metrics(post_cases)
+    avg_loss = tot_loss / max(1, total_samples)
+    return (
+        {'loss': avg_loss, 'dice': raw_md, 'class_dice': raw_cd, 'lesion': raw_lm},
+        {'loss': avg_loss, 'dice': post_md, 'class_dice': post_cd, 'lesion': post_lm},
+    )
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  RICH LOGGING
@@ -2204,26 +2588,35 @@ def log_epoch(epoch, tr, raw, post, prev_raw, prev_post, lr, c4h, c1h, bdiv, aux
     print(f"  ── RAW {'─'*80}")
     print(f"    WT    Dice={fmt(cd(raw,'WT'))}  Recall={fmt(cd(raw,'WT_recall'))}  Prec={fmt(cd(raw,'WT_precision'))}  {_TR(cd(raw,'WT'),cd(pp,'WT') if pp else None)}")
     print(f"    TC    Dice={fmt(cd(raw,'TC'))}  Recall={fmt(cd(raw,'TC_recall'))}  Prec={fmt(cd(raw,'TC_precision'))}")
-    print(f"    c1/ET    Dice={fmt(cd(raw,'c1'))}  Rec={fmt(cd(raw,'c1_recall'))}  Prec={fmt(cd(raw,'c1_precision'))}  {_TR(cd(raw,'c1'),cd(pp,'c1') if pp else None)}")
-    print(f"    c2/NET   Dice={fmt(cd(raw,'c2'))}  Rec={fmt(cd(raw,'c2_recall'))}")
-    print(f"    c3/CC    Dice={fmt(cd(raw,'c3'))}  Rec={fmt(cd(raw,'c3_recall'))}  Brier={lm(raw,'c3_brier'):.4f}  ECE={lm(raw,'c3_ece'):.4f}")
+    print(f"    c1/ET    Dice={fmt(cd(raw,'c1'))}  Rec={fmt(cd(raw,'c1_recall'))}  Prec={fmt(cd(raw,'c1_precision'))}  Brier={lm(raw,'et_brier'):.4f}  ECE={lm(raw,'et_ece'):.4f}  {_TR(cd(raw,'c1'),cd(pp,'c1') if pp else None)}")
+    print(f"    c2/NET   Dice={fmt(cd(raw,'c2'))}  Rec={fmt(cd(raw,'c2_recall'))}  Prec={fmt(cd(raw,'c2_precision'))}")
+    print(f"    c3/CC    Dice={fmt(cd(raw,'c3'))}  Rec={fmt(cd(raw,'c3_recall'))}  Prec={fmt(cd(raw,'c3_precision'))}  Brier={lm(raw,'c3_brier'):.4f}  ECE={lm(raw,'c3_ece'):.4f}")
     c4d=cd(raw,'c4')
-    print(f"    c4/ED    Dice={fmt(c4d)}  Rec={fmt(cd(raw,'c4_recall'))}  Brier={lm(raw,'c4_brier'):.4f}  ECE={lm(raw,'c4_ece'):.4f}")
+    print(f"    c4/ED    Dice={fmt(c4d)}  Rec={fmt(cd(raw,'c4_recall'))}  Prec={fmt(cd(raw,'c4_precision'))}  Brier={lm(raw,'c4_brier'):.4f}  ECE={lm(raw,'c4_ece'):.4f}")
     em=lm(raw,'c4_entropy_mean'); uf=lm(raw,'c4_unc_frac')
     if em>=0: print(f"    c4-Confidence H={em:.4f}  unc_frac={uf:.3f}")
     print(f"    FP/case={lm(raw,'fp_components'):.2f}  LesionRec={lm(raw,'lesion_recall'):.3f}  NSD={lm(raw,'wt_nsd'):.3f}")
     print(f"    SizeDice small={lm(raw,'dice_small'):.3f}  med={lm(raw,'dice_med'):.3f}  large={lm(raw,'dice_large'):.3f}")
-    cs=combined_score(post['class_dice']); fok=floor_ok(post['class_dice']); pp2=prev_post
+    cs=combined_score(post['class_dice'], post['lesion']); fok=floor_ok(post['class_dice'], post['lesion']); pp2=prev_post
     print(f"  ── POST {'─'*80}")
     print(f"    WT    Dice={fmt(cd(post,'WT'))}  Recall={fmt(cd(post,'WT_recall'))}  Prec={fmt(cd(post,'WT_precision'))}  {_TR(cd(post,'WT'),cd(pp2,'WT') if pp2 else None)}")
     print(f"    TC    Dice={fmt(cd(post,'TC'))}  Rec={fmt(cd(post,'TC_recall'))}  Prec={fmt(cd(post,'TC_precision'))}")
     print(f"    c1/ET={fmt(cd(post,'c1'))}  c2/NET={fmt(cd(post,'c2'))}  c3/CC={fmt(cd(post,'c3'))}  c4/ED={fmt(cd(post,'c4'))}")
     print(f"    CombScore={cs:.4f}  Floor={'✓' if fok else '✗'}  FP/case={lm(post,'fp_components'):.2f}  LesionRec={lm(post,'lesion_recall'):.3f}  NSD={lm(post,'wt_nsd'):.3f}")
     if hd95:
-        print(f"  ── HD95 (full-volume) {'─'*70}")
-        print(f"    WT  HD95={hd95.get('wt_hd95',-1):.1f}mm  Dice={hd95.get('wt_dice',-1):.4f}")
-        for cn,ln in [('c1','ET'),('c2','NET'),('c3','CC'),('c4','ED')]:
-            print(f"    {cn}/{ln}  HD95={hd95.get(f'{cn}_hd95',-1):.1f}mm  Dice={hd95.get(f'{cn}_dice',-1):.4f}")
+        print(f"  ── FULL-VOL ({hd95.get('n_cases','?')} vols, score={hd95.get('combined_score',-1):.4f}, floor={'✓' if hd95.get('floor_ok',False) else '✗'}) {'─'*42}")
+        hlm = hd95.get('lesion', {})
+        for reg, cn, vd_k, hd_k in [
+            ('WT', 'WT', 'wt_dice', 'wt_hd95'),
+            ('TC', 'TC', 'tc_dice', 'tc_hd95'),
+            ('ET', 'c1/ET', 'c1_dice', 'c1_hd95'),
+            ('NET', 'c2/NET', 'c2_dice', 'c2_hd95'),
+            ('CC', 'c3/CC', 'c3_dice', 'c3_hd95'),
+            ('ED', 'c4/ED', 'c4_dice', 'c4_hd95'),
+        ]:
+            print(f"    {cn:<6}  LesDice={fmt(hlm.get(f'{reg}_lesion_dice',-1.0))}  "
+                  f"LesNSD={fmt(hlm.get(f'{reg}_lesion_nsd',-1.0))}  "
+                  f"VoxDice={fmt(hd95.get(vd_k,-1.0))}  HD95={hd95.get(hd_k,-1.0):.1f}mm")
     print(SEP)
 
 def log_trend(epoch, history):
@@ -2253,13 +2646,15 @@ def _safe_save(obj, path):
 
 def save_checkpoint(path, model, opt, sched, scaler, epoch, best_score,
                     best_pd, best_wt, best_tc, best_prec, pat, plt_cnt, prw,
-                    history, flags, gn_ema_state=None):
+                    history, flags, gn_ema_state=None,
+                    lr_plateau_mul=1.0, last_full_val_ep=0):
     p={'epoch':epoch,'model_state_dict':model.state_dict(),'optimizer_state_dict':opt.state_dict(),
        'scheduler_state_dict':sched.state_dict(),'scaler_state_dict':scaler.state_dict(),
        'best_combined_score':best_score,'best_post_dice':best_pd,'best_wt_post':best_wt,
        'best_tc_post':best_tc,'best_prec':best_prec,'patience':pat,'plateau_count':plt_cnt,
        'prev_raw_wt':prw,'history':history,'hnm_state':hard_negative_miner.state_dict(),
-       'flags':flags,'gn_ema_state':gn_ema_state or {'ema':2.0}}
+       'flags':flags,'gn_ema_state':gn_ema_state or {'ema':1.0,'seeded':False},
+       'lr_plateau_mul':float(lr_plateau_mul),'last_full_val_ep':int(last_full_val_ep)}
     try:
         _safe_save(p,path); sz=os.path.getsize(path)/1e6
         print(f"  [ckpt-local] ep={epoch}  {sz:.1f} MB")
@@ -2305,12 +2700,14 @@ def load_checkpoint(path, model, opt, sched, scaler, device):
         pass
 
     se = ck.get('epoch', 0)
-    gn_ema_state = ck.get('gn_ema_state', {'ema': 1.0})
+    gn_ema_state = ck.get('gn_ema_state', {'ema': 1.0, 'seeded': True})
+    if 'seeded' not in gn_ema_state:
+        gn_ema_state['seeded'] = True
     print(f"  Resumed ep={se}  Best={ck.get('best_combined_score',0.):.4f}  "
           f"GN_EMA={gn_ema_state.get('ema',1.0):.3f}")
     defaults = dict(best_combined_score=0., best_post_dice=0., best_wt_post=0.,
                     best_tc_post=0., best_prec=0., patience=0, plateau_count=0,
-                    prev_raw_wt=0., history=[])
+                    prev_raw_wt=0., history=[], lr_plateau_mul=1.0, last_full_val_ep=se)
     state_out = {k: ck.get(k, defaults[k]) for k in defaults}
     return se+1, state_out, gn_ema_state
 
@@ -2347,7 +2744,7 @@ def _variant(name, flags, train_f, val_f, n_ep):
         tr=train_epoch(model,tld,opt,crit,scaler,DEVICE,epoch,flags['etb'],flags['con'],
                        total_epochs=n_ep,_gn_ema_state=gn_ema_state)
         _,post=validate(model,vld,crit,DEVICE); sched.step()
-        sc=combined_score(post['class_dice']); c3=post['class_dice'].get('c3',-1.)
+        sc=combined_score(post['class_dice'], post['lesion']); c3=post['class_dice'].get('c3',-1.)
         if sc>best: best=sc
         c3f=c3
         cd=post['class_dice']
@@ -2612,7 +3009,12 @@ def build_resume_command(args, data_dir=None) -> str:
         parts.extend(["--num-workers", str(args.num_workers)])
     if getattr(args, "cache_size_gb", CACHE_SIZE_GB) != 100.0:
         parts.extend(["--cache-size-gb", str(args.cache_size_gb)])
-    parts.extend(["--hd95-interval", str(getattr(args, "hd95_interval", HD95_EVAL_INTERVAL))])
+    hd95_iv = getattr(args, "hd95_interval", None)
+    parts.extend(["--hd95-interval", str(hd95_iv if hd95_iv is not None else HD95_EVAL_INTERVAL)])
+    if getattr(args, "full_val_interval", None) is not None:
+        parts.extend(["--full-val-interval", str(args.full_val_interval)])
+    if getattr(args, "full_val_max_cases", None) is not None:
+        parts.extend(["--full-val-max-cases", str(args.full_val_max_cases)])
     if getattr(args, "skip_ep1_hd95", False):
         parts.append("--skip-ep1-hd95")
     if getattr(args, "prob_map_interval", PROB_MAP_INTERVAL) != 5:
@@ -2680,24 +3082,33 @@ def run_training(train_f, val_f, flags=None, args=None):
     print(f"  v13 hyperparams: GRAD_CLIP={GRAD_CLIP}  STAGE1_C3_MUL={STAGE1_C3_SAMPLE_MUL}  "
           f"ET_CURR_START={ET_CURRICULUM_START}  FOCAL_GAMMA={FOCAL_GAMMA}  "
           f"STAGE1_EPOCHS={STAGE1_EPOCHS}  WARMUP={WARMUP_EPOCHS}")
+    total_cache_lim = _safe_cache_limit(CACHE_SIZE_GB, num_workers=1)
+    val_cache_gb = min(4.0, 0.20 * total_cache_lim)
+    train_cache_gb = max(0.5, total_cache_lim - val_cache_gb)
     print("  [Train Dataset]")
-    tds=ImprovedBraTSDataset(train_f,PATCH_SIZE,PATCHES_PER_SCAN_TRAIN,True,CACHE_SIZE_GB,num_workers=NUM_WORKERS)
+    tds=ImprovedBraTSDataset(train_f,PATCH_SIZE,PATCHES_PER_SCAN_TRAIN,True,train_cache_gb,num_workers=NUM_WORKERS)
     print("  [Val Dataset]")
-    vds=ImprovedBraTSDataset(val_f,  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,min(4.,CACHE_SIZE_GB),num_workers=NUM_WORKERS)
+    vds=ImprovedBraTSDataset(val_f,  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,val_cache_gb,num_workers=0)
 
-    def mk_loader(ds,sh,dl=False):
+    def mk_loader(ds, sh, dl=False, nw=None):
+        if len(ds) == 0:
+            raise ValueError("Cannot create DataLoader for empty dataset")
+        n_workers = NUM_WORKERS if nw is None else nw
         pin_mem = (DEVICE.type == 'cuda')
-        kw=dict(batch_size=BATCH_SIZE,shuffle=sh,num_workers=0,pin_memory=pin_mem,drop_last=dl)
-        if NUM_WORKERS>0:
+        kw = dict(batch_size=BATCH_SIZE, shuffle=sh, num_workers=0, pin_memory=pin_mem, drop_last=dl)
+        if n_workers > 0:
             try:
-                ld=DataLoader(ds,**{**kw,'num_workers':NUM_WORKERS,'persistent_workers':True,'prefetch_factor':2})
-                next(iter(ld))
-                print(f"  DataLoader workers={NUM_WORKERS} persistent=True prefetch=2 ✓"); return ld
+                ld = DataLoader(ds, **{**kw, 'num_workers': n_workers, 'persistent_workers': True, 'prefetch_factor': 2})
+                _it = iter(ld)
+                del _it
+                print(f"  DataLoader workers={n_workers} persistent=True prefetch=2 ✓")
+                return ld
             except Exception as e:
                 print(f"  DataLoader fallback workers=0 ({e})")
-        print("  DataLoader: num_workers=0"); return DataLoader(ds,**kw)
+        print("  DataLoader: num_workers=0")
+        return DataLoader(ds, **kw)
 
-    tld=mk_loader(tds,True,True); vld=mk_loader(vds,False)
+    tld=mk_loader(tds,True,True); vld=mk_loader(vds,False,False,nw=0)
     prev_t_stats = tds.get_cache_stats()
     prev_v_stats = vds.get_cache_stats()
     print(f"\n  Train={len(tld)} batches  Val={len(vld)} batches")
@@ -2722,13 +3133,21 @@ def run_training(train_f, val_f, flags=None, args=None):
     else:
         opt = optim.AdamW(param_groups, weight_decay=WEIGHT_DECAY)
 
-    def lrf(ep): return (ep+1)/WARMUP_EPOCHS if ep<WARMUP_EPOCHS else \
-        0.5*(1+np.cos(np.pi*(ep-WARMUP_EPOCHS)/max(1,EPOCHS-WARMUP_EPOCHS)))
-    sched=optim.lr_scheduler.LambdaLR(opt,lrf)
+    eff_wm = min(WARMUP_EPOCHS, max(1, EPOCHS // 6))
+    plateau_state = {'mul': 1.0}
+    def base_lr_factor(ep):
+        if ep < eff_wm:
+            return (ep + 1) / eff_wm
+        return LR_MIN_FACTOR + (1.0 - LR_MIN_FACTOR) * 0.5 * (1.0 + float(np.cos(np.pi * (ep - eff_wm) / max(1, EPOCHS - eff_wm))))
+    def lrf_main(ep): return base_lr_factor(ep) * plateau_state['mul']
+    def lrf_aux(ep):  return base_lr_factor(ep)
+    lr_lambdas = [lrf_main, lrf_aux] if len(opt.param_groups) > 1 else [lrf_main]
+    sched=optim.lr_scheduler.LambdaLR(opt, lr_lambdas)
     crit=SegLoss(USE_SIGMOID_HEADS).to(DEVICE); scaler=_make_grad_scaler(DEVICE)
     start=1; best_score=0.; best_pd=0.; best_wt=0.; best_tc=0.; best_prec=0.
     pat=0; plt_cnt=0; prw=0.; prev_raw=None; prev_post=None; history=[]; last_hd95=None
-    gn_ema_state={'ema': 2.0}   # [V13-2] persists across epochs
+    last_full_val_ep = start - 1
+    gn_ema_state={'ema': 1.0, 'seeded': False}   # [V13-2] persists across epochs
     flags_cur={'sig':USE_SIGMOID_HEADS,'etb':USE_ET_BRANCH,'con':USE_CONSISTENCY,
                'cur':USE_ET_CURRICULUM,'cascade':USE_CASCADE_REFINE,'two_stage':USE_TWO_STAGE_SCHED}
 
@@ -2737,6 +3156,13 @@ def run_training(train_f, val_f, flags=None, args=None):
         best_score=st['best_combined_score']; best_pd=st['best_post_dice']
         best_wt=st['best_wt_post']; best_tc=st['best_tc_post']; best_prec=st['best_prec']
         pat=st['patience']; plt_cnt=st['plateau_count']; prw=st['prev_raw_wt']; history=st['history']
+        plateau_state['mul'] = float(st.get('lr_plateau_mul', 1.0))
+        last_full_val_ep = int(st.get('last_full_val_ep', start - 1))
+
+    full_interval = HD95_EVAL_INTERVAL if FULL_VAL_INTERVAL is None else FULL_VAL_INTERVAL
+    raw_max_cases = HD95_EVAL_N_CASES if FULL_VAL_MAX_CASES is None else FULL_VAL_MAX_CASES
+    full_max_cases = raw_max_cases if (raw_max_cases is not None and raw_max_cases > 0) else None
+    full_val_active = (full_interval is not None and full_interval > 0)
 
     started_at = _utc_now_iso()
     _atomic_write_text(PID_PATH, f"{os.getpid()}\n")
@@ -2798,11 +3224,18 @@ def run_training(train_f, val_f, flags=None, args=None):
 
             sched.step(); lr = opt.param_groups[0]['lr']
 
+            run_full_val = full_val_active and (
+                (epoch % full_interval == 0) or (epoch == EPOCHS) or (epoch == 1 and not HD95_SKIP_EP1)
+            )
             hd95_sum = None
             hd95_seconds = 0.0
-            if HD95_EVAL_INTERVAL > 0 and ((epoch % HD95_EVAL_INTERVAL == 0) or (epoch == 1 and not HD95_SKIP_EP1)):
+            if run_full_val:
                 t_hd_start = time.perf_counter()
-                hd95_sum = validate_hd95(model, val_f, DEVICE, epoch=epoch); last_hd95 = hd95_sum
+                hd95_sum = validate_hd95(
+                    model, val_f, DEVICE, n=full_max_cases, epoch=epoch,
+                    use_tta=(USE_TTA and epoch > TTA_START), dataset_cache=vds,
+                )
+                last_hd95 = hd95_sum
                 hd95_seconds = time.perf_counter() - t_hd_start
 
             cur_t_stats = tds.get_cache_stats()
@@ -2818,7 +3251,10 @@ def run_training(train_f, val_f, flags=None, args=None):
             cache_gb = (cur_t_stats['cache_bytes'] + cur_v_stats['cache_bytes']) / (1024 ** 3)
             cache_entries = cur_t_stats['cache_entries'] + cur_v_stats['cache_entries']
 
-            bdiv = model.proto.bank.diversity(); c4h, c1h = tds.get_histograms()
+            bdiv = model.proto.bank.diversity()
+            ds_c4h, ds_c1h = tds.get_histograms()
+            c4h = tr.get('c4_hist') if tr.get('c4_hist') else ds_c4h
+            c1h = tr.get('c1_hist') if tr.get('c1_hist') else ds_c1h
             log_epoch(epoch, tr, raw_m, post_m, prev_raw, prev_post, lr, c4h, c1h, bdiv, aux_scale, hd95_sum)
             print(f"[CACHE ep={epoch}] train hits={t_hits} misses={t_misses} evictions={t_evict} "
                   f"entries={cur_t_stats['cache_entries']} size={cur_t_stats['cache_bytes']/(1024**3):.3f}GB | "
@@ -2832,7 +3268,11 @@ def run_training(train_f, val_f, flags=None, args=None):
             pc4 = post_m['class_dice'].get('c4', -1.); pc4r = post_m['class_dice'].get('c4_recall', -1.)
             fpc = post_m['lesion'].get('fp_components', 0.); lr2 = post_m['lesion'].get('lesion_recall', 0.)
             nsd = post_m['lesion'].get('wt_nsd', -1.); c4e = raw_m['lesion'].get('c4_entropy_mean', -1.)
-            cs = combined_score(post_m['class_dice']); fok = floor_ok(post_m['class_dice'])
+            cs_patch = combined_score(post_m['class_dice'], post_m['lesion'])
+            fok_patch = floor_ok(post_m['class_dice'], post_m['lesion'])
+            full_val_ran = bool(run_full_val and hd95_sum is not None)
+            cs = hd95_sum['combined_score'] if full_val_ran else cs_patch
+            fok = hd95_sum['floor_ok'] if full_val_ran else fok_patch
 
             history.append({'epoch':epoch,'seg_loss':tr.get('seg',0),'raw_wt':rw,'post_wt':pw,
                             'wt_recall':pwr,'c1_dice':pc1,'c1_recall':pc1r,'c3_dice':pc3,'c4_dice':pc4,
@@ -2849,34 +3289,83 @@ def run_training(train_f, val_f, flags=None, args=None):
                   f"c1={pc1:.4f} c2={pc2:.4f} c3={pc3:.4f} c4={pc4:.4f} "
                   f"score={cs:.4f} lr={lr:.6f}")
 
-            if max(0., rw) > prw + LR_PLATEAU_MIN_DELTA: prw = max(0., rw); plt_cnt = 0
-            else:
-                plt_cnt += 1
-                if plt_cnt >= LR_PLATEAU_THRESHOLD:
-                    for g in opt.param_groups:
-                        if g.get('name') != 'aux':
-                            old = g['lr']; g['lr'] *= LR_REDUCTION_FACTOR
-                            print(f"  [LR plateau {old:.7f}→{g['lr']:.7f}]")
-                    plt_cnt = 0
-            if max(0., pwpr) > best_prec: best_prec = max(0., pwpr); print(f"  New best WT prec: {best_prec:.4f}")
-
-            if fok and cs > best_score:
-                best_score = cs; best_pd = post_m['dice']; best_wt = pw; best_tc = pt; pat = 0
-                payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
-                           'wt_recall': pwr, 'c1_dice': pc1, 'c3_dice': pc3, 'flags': flags_cur}
-                local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
-                try:
-                    if os.path.realpath(os.path.dirname(local_best)) != os.path.realpath(os.path.dirname(MODEL_SAVE_PATH)):
-                        _safe_save(payload, local_best)
-                        _atomic_copy_file(local_best, MODEL_SAVE_PATH)
+            if full_val_active:
+                if full_val_ran:
+                    elapsed_eps = max(1, epoch - last_full_val_ep)
+                    last_full_val_ep = epoch
+                    drv_cd = hd95_sum['class_dice']
+                    drv_rw = drv_cd.get('WT', -1.0)
+                    drv_pw = drv_cd.get('WT', -1.0)
+                    drv_pt = drv_cd.get('TC', -1.0)
+                    drv_pwr = drv_cd.get('WT_recall', -1.0)
+                    drv_pwpr = drv_cd.get('WT_precision', -1.0)
+                    drv_pc1 = drv_cd.get('c1', -1.0)
+                    drv_pc3 = drv_cd.get('c3', -1.0)
+                    drv_pd = hd95_sum.get('dice', 0.0)
+                    if max(0., drv_rw) > prw + LR_PLATEAU_MIN_DELTA:
+                        prw = max(0., drv_rw); plt_cnt = 0
                     else:
-                        _safe_save(payload, MODEL_SAVE_PATH)
-                except Exception as e:
-                    print(f"  [WARN] best save: {e}")
-                print(f"  ✓ Best Score={best_score:.4f}  WT_rec={pwr:.4f}  c1={pc1:.4f}  c3/ET={pc3:.4f}")
+                        plt_cnt += elapsed_eps
+                        if plt_cnt >= LR_PLATEAU_THRESHOLD:
+                            plateau_state['mul'] *= LR_REDUCTION_FACTOR
+                            for g in opt.param_groups:
+                                if g.get('name') != 'aux':
+                                    old = g['lr']; g['lr'] *= LR_REDUCTION_FACTOR
+                                    print(f"  [LR plateau {old:.7f}→{g['lr']:.7f}]")
+                            plt_cnt = 0
+                    if max(0., drv_pwpr) > best_prec:
+                        best_prec = max(0., drv_pwpr)
+                        print(f"  New best WT prec (full-vol): {best_prec:.4f}")
+                    if fok and cs > best_score:
+                        best_score = cs; best_pd = drv_pd; best_wt = drv_pw; best_tc = drv_pt; pat = 0
+                        payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
+                                   'wt_recall': drv_pwr, 'c1_dice': drv_pc1, 'c3_dice': drv_pc3, 'flags': flags_cur}
+                        local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
+                        try:
+                            if os.path.realpath(os.path.dirname(local_best)) != os.path.realpath(os.path.dirname(MODEL_SAVE_PATH)):
+                                _safe_save(payload, local_best)
+                                _atomic_copy_file(local_best, MODEL_SAVE_PATH)
+                            else:
+                                _safe_save(payload, MODEL_SAVE_PATH)
+                        except Exception as e:
+                            print(f"  [WARN] best save: {e}")
+                        print(f"  ✓ Best Full-Vol Score={best_score:.4f}  WT_rec={drv_pwr:.4f}  c1={drv_pc1:.4f}  c3={drv_pc3:.4f}")
+                    else:
+                        pat += elapsed_eps
+                        if not fok:
+                            print(f"  Floor not met (full-vol WT_rec={drv_pwr:.3f} c1={drv_pc1:.3f})")
             else:
-                pat += 1
-                if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f})")
+                if max(0., rw) > prw + LR_PLATEAU_MIN_DELTA:
+                    prw = max(0., rw); plt_cnt = 0
+                else:
+                    plt_cnt += 1
+                    if plt_cnt >= LR_PLATEAU_THRESHOLD:
+                        plateau_state['mul'] *= LR_REDUCTION_FACTOR
+                        for g in opt.param_groups:
+                            if g.get('name') != 'aux':
+                                old = g['lr']; g['lr'] *= LR_REDUCTION_FACTOR
+                                print(f"  [LR plateau {old:.7f}→{g['lr']:.7f}]")
+                        plt_cnt = 0
+                if max(0., pwpr) > best_prec:
+                    best_prec = max(0., pwpr); print(f"  New best WT prec: {best_prec:.4f}")
+
+                if fok and cs > best_score:
+                    best_score = cs; best_pd = post_m['dice']; best_wt = pw; best_tc = pt; pat = 0
+                    payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
+                               'wt_recall': pwr, 'c1_dice': pc1, 'c3_dice': pc3, 'flags': flags_cur}
+                    local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
+                    try:
+                        if os.path.realpath(os.path.dirname(local_best)) != os.path.realpath(os.path.dirname(MODEL_SAVE_PATH)):
+                            _safe_save(payload, local_best)
+                            _atomic_copy_file(local_best, MODEL_SAVE_PATH)
+                        else:
+                            _safe_save(payload, MODEL_SAVE_PATH)
+                    except Exception as e:
+                        print(f"  [WARN] best save: {e}")
+                    print(f"  ✓ Best Score={best_score:.4f}  WT_rec={pwr:.4f}  c1={pc1:.4f}  c3/ET={pc3:.4f}")
+                else:
+                    pat += 1
+                    if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f})")
 
             if PROB_MAP_INTERVAL > 0 and epoch % PROB_MAP_INTERVAL == 0:
                 save_prob_maps(model, val_f, epoch, DEVICE)
@@ -2886,11 +3375,13 @@ def run_training(train_f, val_f, flags=None, args=None):
 
             save_checkpoint(LOCAL_CKPT_PATH, model, opt, sched, scaler, epoch, best_score,
                             best_pd, best_wt, best_tc, best_prec, pat, plt_cnt, prw, history,
-                            flags_cur, gn_ema_state)
+                            flags_cur, gn_ema_state, lr_plateau_mul=plateau_state['mul'],
+                            last_full_val_ep=last_full_val_ep)
 
             epoch_seconds = time.perf_counter() - t_ep_start
+            train_val_s = train_seconds + val_seconds
             last_epoch_seconds = epoch_seconds
-            epoch_durations.append((epoch, epoch_seconds))
+            epoch_durations.append((epoch, train_val_s, hd95_seconds))
             peak_vram_gb = (torch.cuda.max_memory_allocated(DEVICE) / (1024 ** 3)) if DEVICE.type == 'cuda' else 0.0
             slow_epoch_triggered = (SLOW_EPOCH_THRESHOLD_MIN > 0 and epoch_seconds > SLOW_EPOCH_THRESHOLD_MIN * 60.0)
 
@@ -2898,14 +3389,18 @@ def run_training(train_f, val_f, flags=None, args=None):
                 if epoch == 1:
                     print(f"[CALIBRATION-L4] ep=1 (warm-up) duration={epoch_seconds:.1f}s ({epoch_seconds/60.0:.2f}m)")
                 else:
-                    warmup_s = epoch_durations[0][1]
-                    post_vals = [d for ep_i, d in epoch_durations if ep_i > 1]
-                    post_mean = float(np.mean(post_vals)) if post_vals else epoch_seconds
-                    proj_120_h = (warmup_s + 119.0 * post_mean) / 3600.0
+                    warmup_tv = epoch_durations[0][1]
+                    post_tv = [tv for ep_i, tv, _ in epoch_durations if ep_i > 1]
+                    post_mean_tv = float(np.mean(post_tv)) if post_tv else train_val_s
+                    hd_runs = [hd for _, _, hd in epoch_durations if hd > 0.0]
+                    mean_hd_s = float(np.mean(hd_runs)) if hd_runs else 0.0
+                    n_full_120 = (120 // full_interval) if full_val_active else 0
+                    proj_120_h = (warmup_tv + 119.0 * post_mean_tv + n_full_120 * mean_hd_s) / 3600.0
                     thr_note = f"slow_threshold_exceeded={slow_epoch_triggered}" if SLOW_EPOCH_THRESHOLD_MIN > 0 else "threshold=off"
                     print(f"[CALIBRATION-L4] ep={epoch} duration={epoch_seconds:.1f}s "
-                          f"post_warmup_mean={post_mean:.1f}s proj_120ep={proj_120_h:.2f}h {thr_note}")
+                          f"post_warmup_mean={post_mean_tv:.1f}s proj_120ep={proj_120_h:.2f}h {thr_note}")
 
+            hlm = hd95_sum['lesion'] if full_val_ran else {}
             metric_row = {
                 "epoch": epoch,
                 "total_epochs": EPOCHS,
@@ -2941,6 +3436,20 @@ def run_training(train_f, val_f, flags=None, args=None):
                 "hd95_c2": float(last_hd95.get('c2_hd95', -1.0)) if last_hd95 else -1.0,
                 "hd95_c3": float(last_hd95.get('c3_hd95', -1.0)) if last_hd95 else -1.0,
                 "hd95_c4": float(last_hd95.get('c4_hd95', -1.0)) if last_hd95 else -1.0,
+                "full_val_ran": full_val_ran,
+                "full_wt_lesion_dice": float(hlm.get('WT_lesion_dice', -1.0)) if full_val_ran else None,
+                "full_tc_lesion_dice": float(hlm.get('TC_lesion_dice', -1.0)) if full_val_ran else None,
+                "full_et_lesion_dice": float(hlm.get('ET_lesion_dice', -1.0)) if full_val_ran else None,
+                "full_net_lesion_dice": float(hlm.get('NET_lesion_dice', -1.0)) if full_val_ran else None,
+                "full_cc_lesion_dice": float(hlm.get('CC_lesion_dice', -1.0)) if full_val_ran else None,
+                "full_ed_lesion_dice": float(hlm.get('ED_lesion_dice', -1.0)) if full_val_ran else None,
+                "full_wt_lesion_nsd": float(hlm.get('WT_lesion_nsd', -1.0)) if full_val_ran else None,
+                "full_tc_lesion_nsd": float(hlm.get('TC_lesion_nsd', -1.0)) if full_val_ran else None,
+                "full_et_lesion_nsd": float(hlm.get('ET_lesion_nsd', -1.0)) if full_val_ran else None,
+                "full_net_lesion_nsd": float(hlm.get('NET_lesion_nsd', -1.0)) if full_val_ran else None,
+                "full_cc_lesion_nsd": float(hlm.get('CC_lesion_nsd', -1.0)) if full_val_ran else None,
+                "full_ed_lesion_nsd": float(hlm.get('ED_lesion_nsd', -1.0)) if full_val_ran else None,
+                "full_combined_score": float(hd95_sum['combined_score']) if full_val_ran else None,
                 "n_updates": int(tr.get('n_up', 0)),
                 "n_oom_skipped": int(tr.get('n_oom', 0)),
                 "n_grad_skipped": int(tr.get('n_grad_skip', 0)),
@@ -3052,32 +3561,51 @@ def run_alignment_self_check():
     assert wt_e.shape == (1, 1, 16, 16, 16)
     assert cls_e.shape == (1, NUM_CLASSES, 16, 16, 16)
 
-    # 6) logits_to_probs handles tuple → (B, NUM_CLASSES, ...) softmax-gated probs that sum to 1
+    # 6) nnunet_normalization preserves 0.0 bg & logits_to_probs sums to 1.0
+    norm_in = torch.zeros(5, 8, 8, 8)
+    norm_in[:4, 2:6, 2:6, 2:6] = torch.rand(4, 4, 4, 4) * 100.0 + 10.0
+    norm_in[4, 2:6, 2:6, 2:6] = torch.rand(4, 4, 4) * 5.0
+    norm_out = nnunet_normalization(norm_in)
+    assert (norm_out[:, :2, :, :] == 0.0).all(), 'nnunet_normalization must preserve 0.0 background'
+
     probs = logits_to_probs(out_eval)
     assert probs.shape == (1, NUM_CLASSES, 16, 16, 16)
     sums = probs.sum(dim=1)
     assert torch.allclose(sums, torch.ones_like(sums), atol=1e-3), 'probs must sum to 1'
 
-    # 7) Postprocess returns labels in {0,1,2,3,4}
+    # 7) Postprocess returns labels in {0,1,2,3,4} without punching 0 holes inside contiguous tumors
     pred, fps = postprocess(out_eval, True)
     assert pred.dtype == torch.long
     assert pred.min() >= 0 and pred.max() <= 4, f'pred labels out of range: {pred.min()}..{pred.max()}'
+    hole_probs = torch.zeros(1, NUM_CLASSES, 16, 16, 16)
+    hole_probs[:, 0] = 0.9
+    hole_probs[:, ED_LABEL, 4:8, 4:8, 4:8] = 10.0   # 64-voxel contiguous tumor
+    hole_probs[:, ET_LABEL, 5, 5, 5:7] = 20.0       # 2-voxel ET core inside ED
+    hole_pred, _ = postprocess(hole_probs, already_probs=True)
+    assert (hole_pred[0, 5, 5, 5:7] == ET_LABEL).all(), 'postprocess punched hole inside contiguous tumor'
 
-    # 8) calculate_metrics handles tuple too
+    # 8) calculate_metrics returns all 6 regions & lesion-wise Dice/NSD without +1e-5 smoothing
     md, cd, lm = calculate_metrics(out_eval, lbl_b, already_argmaxed=False)
-    assert 'WT' in cd and 'TC' in cd and 'ET' in cd
+    for reg in OFFICIAL_REGIONS:
+        assert reg in cd and f'{reg}_lesion_dice' in lm and f'{reg}_lesion_nsd' in lm
+    zero_pred = torch.zeros_like(lbl_b)
+    _, z_cd, z_lm = calculate_metrics(zero_pred, lbl_b, already_argmaxed=True)
+    assert z_cd['WT'] == 0.0 and z_lm['WT_lesion_dice'] == 0.0, 'expected exact 0.0 without +1e-5 smoothing'
 
-    # 9) Combined score in [0,1] — v17: combined_score reads 'c3' (raw label 3, true CC),
-    # not 'ET' (see V17-3) — a dict with 'ET' but no 'c3' would previously have silently
-    # exercised the wrong key path and still passed 0<=cs<=1, hiding the bug.
-    cs = combined_score({'WT': 0.9, 'TC': 0.8, 'c3': 0.5, 'c1': 0.4, 'c2': 0.7, 'c4': 0.3})
-    assert 0 <= cs <= 1
-    cs_no_c3 = combined_score({'WT': 0.9, 'TC': 0.8, 'c1': 0.4, 'c2': 0.7, 'c4': 0.3})
-    assert abs(cs - cs_no_c3 - 0.20*0.5) < 1e-9, "combined_score not reading c3 as expected"
+    # 9) Combined score scores 6-region lesion-wise Dice+NSD, excludes -1.0 absent-both, penalizes empty-GT FPs
+    cs = combined_score(
+        {'WT': 0.9, 'TC': 0.8},
+        {'WT_lesion_dice': 0.8, 'WT_lesion_nsd': 0.6,
+         'TC_lesion_dice': -1.0, 'TC_lesion_nsd': -1.0,
+         'ET_lesion_dice': 0.0, 'ET_lesion_nsd': 0.0,
+         'NET_lesion_dice': -1.0, 'NET_lesion_nsd': -1.0,
+         'CC_lesion_dice': -1.0, 'CC_lesion_nsd': -1.0,
+         'ED_lesion_dice': -1.0, 'ED_lesion_nsd': -1.0},
+    )
+    assert abs(cs - 0.35) < 1e-6, f'unexpected combined_score {cs}'
 
     print('  [ALIGN-CHECK v18] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | '
-          'loss finite | gradient flow | postprocess yields {0..4} | metrics work | '
-          'combined_score reads c3 not ET-alias')
+          '0-bg norm | no-hole postprocess | 6-region lesion Dice/NSD | combined_score')
 # ══════════════════════════════════════════════════════════════════════════════
 #  ENTRY POINT
 # ══════════════════════════════════════════════════════════════════════════════
@@ -3099,7 +3627,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--cache-size-gb", type=float, default=100.0, help="Requested RAM cache limit in GB.")
     p.add_argument("--patches-per-scan-train", type=int, default=4, help="Training patches per scan per epoch.")
     p.add_argument("--patches-per-scan-val", type=int, default=2, help="Validation patches per scan per epoch.")
-    p.add_argument("--hd95-interval", type=int, default=5, help="Run validate_hd95 every N epochs (0 disables).")
+    p.add_argument("--hd95-interval", type=int, default=None,
+                   help="Run full-volume validate_hd95 every N epochs (defaults to 3 with --calibrate-l4, else 5; 0 disables).")
+    p.add_argument("--full-val-interval", type=int, default=None,
+                   help="Override full-volume validation interval in epochs (0 disables).")
+    p.add_argument("--full-val-max-cases", type=int, default=None,
+                   help="Max validation scans for full-volume validation (0 or None = all).")
     p.add_argument("--skip-ep1-hd95", action="store_true", help="Skip epoch-1 validate_hd95 sanity eval.")
     p.add_argument("--prob-map-interval", type=int, default=5, help="Save prob maps & viz every N epochs (0 disables).")
     p.add_argument("--no-resume", action="store_true", help="Do not auto-resume from existing checkpoint.")
@@ -3145,7 +3678,7 @@ def _apply_cli_config(args):
     global SPLITS_PATH, METRICS_PATH, PID_PATH, STATUS_PATH, STAGE_DIR
     global EPOCHS, BATCH_SIZE, ACCUM_STEPS, NUM_WORKERS, CACHE_SIZE_GB
     global PATCHES_PER_SCAN_TRAIN, PATCHES_PER_SCAN_VAL
-    global HD95_EVAL_INTERVAL, HD95_SKIP_EP1, PROB_MAP_INTERVAL
+    global HD95_EVAL_INTERVAL, HD95_SKIP_EP1, FULL_VAL_INTERVAL, FULL_VAL_MAX_CASES, PROB_MAP_INTERVAL
     global EARLY_STOPPING_PATIENCE, CALIBRATE_L4, SLOW_EPOCH_THRESHOLD_MIN, EXIT_ON_SLOW_EPOCH
     global EMBED_ANALYSIS_EVERY, EMBED_RUN_NOW, EMBED_MAX_VOXELS
     global MAX_CONSECUTIVE_OOMS, LOG_BATCH_INTERVAL, DEBUG_MODE, SKIP_ALIGNMENT_CHECK
@@ -3160,8 +3693,10 @@ def _apply_cli_config(args):
     CACHE_SIZE_GB = args.cache_size_gb
     PATCHES_PER_SCAN_TRAIN = args.patches_per_scan_train
     PATCHES_PER_SCAN_VAL = args.patches_per_scan_val
-    HD95_EVAL_INTERVAL = args.hd95_interval
+    HD95_EVAL_INTERVAL = args.hd95_interval if args.hd95_interval is not None else (3 if CALIBRATE_L4 else 5)
     HD95_SKIP_EP1 = bool(args.skip_ep1_hd95)
+    FULL_VAL_INTERVAL = args.full_val_interval
+    FULL_VAL_MAX_CASES = args.full_val_max_cases
     PROB_MAP_INTERVAL = args.prob_map_interval
     EARLY_STOPPING_PATIENCE = 0 if args.no_early_stopping else args.early_stopping_patience
     SLOW_EPOCH_THRESHOLD_MIN = args.slow_epoch_threshold_min
@@ -3258,6 +3793,9 @@ def verify_scan_encoding(sample_path: str) -> None:
     lmin, lmax = int(lbl.min().item()), int(lbl.max().item())
     if lmin < 0 or lmax >= NUM_CLASSES:
         raise ValueError(f"Label values out of {{0..{NUM_CLASSES - 1}}} in {sample_path}: [{lmin}, {lmax}]")
+    mri_min = float(img[:min(4, img.shape[0])].float().min().item())
+    if mri_min < 0.0:
+        print(f"  [WARN] MRI channels (0..3) contain negative values (min={mri_min:.4f}) in {os.path.basename(sample_path)}")
     ch4 = img[4].float()
     ch4_min, ch4_max = float(ch4.min().item()), float(ch4.max().item())
     if ch4_max <= ch4_min:
@@ -3337,7 +3875,15 @@ def main(argv=None):
         train_f = staged[:n_train]
         val_f = staged[n_train:]
 
-    verify_scan_encoding(train_f[0])
+    rep_scans = []
+    if train_f:
+        for p in (train_f[0], train_f[len(train_f) // 2], train_f[-1]):
+            if p not in rep_scans:
+                rep_scans.append(p)
+    if val_f and val_f[0] not in rep_scans:
+        rep_scans.append(val_f[0])
+    for p in rep_scans[:4]:
+        verify_scan_encoding(p)
 
     if DEBUG_MODE:
         print(f"  [DEBUG] DEVICE={DEVICE}  DATA_DIR={DATA_DIR}  STAGE_DIR={STAGE_DIR}")

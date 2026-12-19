@@ -10,7 +10,7 @@ import pytest
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BRATS_SCRIPT = REPO_ROOT / "Bratsv18.py"
+BRATS_SCRIPT = REPO_ROOT / "codebase" / "Bratsv18.py"
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -22,6 +22,7 @@ def _subprocess_env(tmp_path: Path) -> dict[str, str]:
     mpl_dir.mkdir(parents=True, exist_ok=True)
     env["MPLCONFIGDIR"] = str(mpl_dir)
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONPATH"] = str(BRATS_SCRIPT.parent)
     return env
 
 
@@ -712,3 +713,476 @@ def test_discover_scan_files_and_verify_encoding(brats_mod, tmp_path):
     torch.save({"image": torch.randn((4, 16, 16, 16), dtype=torch.float16), "label": torch.zeros((16, 16, 16), dtype=torch.long)}, bad_ch)
     with pytest.raises(ValueError, match="Expected image shape \\(5,"):
         brats_mod.verify_scan_encoding(str(bad_ch))
+
+
+# ---------------------------------------------------------------------------
+# 11. Normalization, Augmentation, Sampling & Deterministic Val Indexing
+# ---------------------------------------------------------------------------
+def test_nnunet_normalization_zero_bg_signed_and_ch4(brats_mod):
+    img = torch.zeros((5, 12, 12, 12), dtype=torch.float32)
+    brain = torch.zeros((12, 12, 12), dtype=torch.bool)
+    brain[2:10, 2:10, 2:10] = True
+
+    # Non-negative CLAHE MRI (0..255) on ch0, ch1, ch3 with exact 0.0 background
+    vals_pos = torch.linspace(10.0, 240.0, int(brain.sum())).float()
+    img[0, brain] = vals_pos
+    img[1, brain] = vals_pos * 0.5 + 5.0
+    img[3, brain] = 100.0 + (vals_pos % 50.0)
+    # Signed MRI on ch2 (negative + positive values inside brain, 0.0 outside)
+    img[2, brain] = torch.linspace(-2.5, 3.5, int(brain.sum())).float()
+    # ch4 (grad_t1c): non-zero on edges, exact 0.0 in flat brain interior + 0.0 outside
+    img[4, 2:5, 2:10, 2:10] = torch.linspace(0.5, 4.0, 3 * 8 * 8).reshape(3, 8, 8)
+
+    out = brats_mod.nnunet_normalization(img.clone())
+
+    # Exact 0.0 background preserved across all 5 channels (not clamped to p005)
+    assert torch.all(out[:, ~brain] == 0.0)
+    # ch0..3 brain foreground normalized to ~0 mean, ~1 std
+    for c in range(4):
+        fg_vals = out[c, brain]
+        assert abs(float(fg_vals.mean())) < 0.05
+        assert 0.85 < float(fg_vals.std()) < 1.15
+    # Signed ch2 did not drop negative brain voxels
+    assert float(out[2, brain].min()) < -1.0
+    # ch4 uses shared brain_mask so flat brain interior 0s are normalized with brain stats, while ~brain stays 0.0
+    assert torch.all(out[4, ~brain] == 0.0)
+    assert float(out[4, 7, 6, 6].item()) < 0.0
+
+
+def test_intensity_augmentation_preserves_bg_ch4_and_clamps_bias(brats_mod, monkeypatch):
+    aug = brats_mod.IntensityAugmentation(p=1.0)
+    img = torch.zeros((5, 10, 10, 10), dtype=torch.float32)
+    fg = torch.zeros((10, 10, 10), dtype=torch.bool)
+    fg[2:8, 2:8, 2:8] = True
+    img[:4, fg] = torch.linspace(0.2, 2.0, 4 * int(fg.sum())).reshape(4, -1)
+    img[4, fg] = torch.linspace(0.5, 3.0, int(fg.sum()))
+    orig = img.clone()
+
+    out = aug(img.clone())
+    assert torch.all(out[:, ~fg] == 0.0)
+    assert torch.equal(out[4, fg], orig[4, fg]), "ch4 must remain intact/uncorrupted"
+    assert not torch.equal(out[:4, fg], orig[:4, fg])
+    assert torch.isfinite(out).all()
+
+    # Isolate bias field path (constant fg=1.0 makes gamma a no-op; zero randn_like zeros noise)
+    # and verify the 3D multiplicative bias field is clamped to [0.5, 1.5]
+    monkeypatch.setattr(torch, "randn_like", torch.zeros_like)
+    orig_pos = torch.zeros((5, 8, 8, 8), dtype=torch.float32)
+    fg2 = torch.zeros((8, 8, 8), dtype=torch.bool)
+    fg2[1:7, 1:7, 1:7] = True
+    orig_pos[:4, fg2] = 1.0
+    orig_pos[4, fg2] = 2.0
+    out_bias = brats_mod.IntensityAugmentation(p=1.0)(orig_pos.clone())
+    ratios = out_bias[0, fg2] / orig_pos[0, fg2]
+    assert float(ratios.min()) >= 0.5 - 1e-6
+    assert float(ratios.max()) <= 1.5 + 1e-6
+    assert torch.equal(out_bias[4, fg2], orig_pos[4, fg2])
+
+
+def test_dataset_small_lesion_sampling_and_deterministic_val_crops(brats_mod, tmp_path, monkeypatch):
+    # Create a (64, 64, 64) scan with tiny <50-voxel ET/NET/CC lesions near corners
+    scan_path = tmp_path / "BraTS-PED-00001-000.pt"
+    img = torch.ones((5, 64, 64, 64), dtype=torch.float16)
+    lbl = torch.zeros((64, 64, 64), dtype=torch.long)
+    lbl[2:4, 2:4, 2:4] = brats_mod.ET_LABEL      # 8 voxels
+    lbl[58:60, 2:4, 2:4] = brats_mod.NET_LABEL   # 8 voxels
+    lbl[2:4, 58:60, 58:60] = brats_mod.CC_LABEL  # 8 voxels
+    torch.save({"image": img, "label": lbl}, scan_path)
+
+    monkeypatch.setattr(brats_mod, "FG_OVERSAMPLE_FRACTION", 1.0)
+    ds_tr = brats_mod.ImprovedBraTSDataset(
+        [str(scan_path)], (32, 32, 32), patches_per_scan=4, is_training=True, max_cache_gb=1.0, num_workers=0
+    )
+    loaded_img, loaded_lbl = ds_tr._load(str(scan_path))
+    for _ in range(12):
+        _ip, lp = ds_tr._sample(loaded_img, loaded_lbl)
+        assert (lp > 0).sum().item() >= 1, "FG sampler must hit tiny <50-voxel lesion rather than returning empty crop"
+
+    # Deterministic distinct validation crops for pps=2
+    ds_val = brats_mod.ImprovedBraTSDataset(
+        [str(scan_path)], (32, 32, 32), patches_per_scan=2, is_training=False, max_cache_gb=1.0, num_workers=0
+    )
+    # Populate distinct intensity pattern so crops differ
+    distinct_img = torch.arange(64 * 64 * 64, dtype=torch.float32).reshape(1, 64, 64, 64).repeat(5, 1, 1, 1)
+    ds_val.cache[str(scan_path)] = (distinct_img.half(), lbl.to(torch.uint8))
+
+    v0_a, _ = ds_val[0]
+    v0_b, _ = ds_val[0]
+    v1_a, _ = ds_val[1]
+    assert torch.equal(v0_a, v0_b)
+    assert not torch.equal(v0_a, v1_a), "is_train=False with pps=2 must produce distinct crops for idx=0, 1"
+
+
+# ---------------------------------------------------------------------------
+# 12. Gating & DualHeadSegLoss
+# ---------------------------------------------------------------------------
+def test_logits_to_probs_wt_gating_preserves_bg_and_handles_zero_fg(brats_mod, monkeypatch):
+    monkeypatch.setattr(brats_mod, "WT_CONDITIONAL_GATING", True)
+
+    # Strong BG from cls_head (+6 on BG, 0 on FG), noisy positive wt_logit (+8)
+    wt_logit = torch.full((1, 1, 4, 4, 4), 8.0)
+    cls_logit = torch.zeros((1, 5, 4, 4, 4))
+    cls_logit[:, 0] = 6.0
+    probs = brats_mod.logits_to_probs((wt_logit, cls_logit))
+    assert torch.allclose(probs.sum(dim=1), torch.ones((1, 4, 4, 4)), atol=1e-6)
+    assert float(probs[:, 0].min()) > 0.95, "WT_CONDITIONAL_GATING must preserve BG confidence"
+
+    # Extreme negative logits (fg_sum == 0 / near-0) must not produce 0/0 NaNs
+    wt_zero = torch.full((1, 1, 4, 4, 4), -100.0)
+    cls_zero_fg = torch.full((1, 5, 4, 4, 4), -100.0)
+    cls_zero_fg[:, 0] = 0.0
+    probs_zero = brats_mod.logits_to_probs((wt_zero, cls_zero_fg))
+    assert torch.isfinite(probs_zero).all()
+    assert torch.allclose(probs_zero.sum(dim=1), torch.ones((1, 4, 4, 4)), atol=1e-6)
+    assert float(probs_zero[:, 0].min()) > 0.999
+
+    # WT_CONDITIONAL_GATING=False returns softmax(cls_logit)
+    monkeypatch.setattr(brats_mod, "WT_CONDITIONAL_GATING", False)
+    probs_ungated = brats_mod.logits_to_probs((wt_logit, cls_logit))
+    assert torch.allclose(probs_ungated, torch.softmax(cls_logit, dim=1), atol=1e-6)
+
+
+def test_dual_head_seg_loss_absent_classes_and_ce_norm(brats_mod):
+    crit = brats_mod.DualHeadSegLoss()
+
+    # _wt_dice: all-BG target returns 0.0; mixed batch ignores all-BG sample
+    wt_logit = torch.randn((2, 1, 6, 6, 6), requires_grad=True)
+    tgt_bg = torch.zeros((2, 1, 6, 6, 6))
+    d_bg = crit._wt_dice(wt_logit, tgt_bg)
+    assert float(d_bg.item()) == 0.0
+
+    tgt_mix = torch.zeros((2, 1, 6, 6, 6))
+    tgt_mix[0, 0, 1:4, 1:4, 1:4] = 1.0
+    d_mix = crit._wt_dice(wt_logit, tgt_mix)
+    d_single = crit._wt_dice(wt_logit[0:1], tgt_mix[0:1])
+    assert torch.allclose(d_mix, d_single, atol=1e-6)
+
+    # _cls_dice: masks absent foreground classes per sample
+    cls_logit = torch.randn((2, 5, 6, 6, 6), requires_grad=True)
+    tgt_cls = torch.zeros((2, 6, 6, 6), dtype=torch.long)
+    tgt_cls[0, 1:3, 1:3, 1:3] = 1  # only c1 in sample 0
+    tgt_cls[1, 2:4, 2:4, 2:4] = 4  # only c4 in sample 1
+    tgt_oh = torch.nn.functional.one_hot(tgt_cls, 5).permute(0, 4, 1, 2, 3).float()
+    cd_val = crit._cls_dice(cls_logit, tgt_oh)
+
+    p = torch.softmax(cls_logit, dim=1)
+    eps = 1e-5
+    d0 = 1.0 - (2.0 * (p[0, 1] * tgt_oh[0, 1]).sum() + eps) / (p[0, 1].sum() + tgt_oh[0, 1].sum() + eps)
+    d1 = 1.0 - (2.0 * (p[1, 4] * tgt_oh[1, 4]).sum() + eps) / (p[1, 4].sum() + tgt_oh[1, 4].sum() + eps)
+    assert torch.allclose(cd_val, 0.5 * (d0 + d1), atol=1e-6)
+
+    # Main vs DS scales: finite scalar and backward flow across all 3 DS outputs
+    ds2 = torch.randn((2, 5, 6, 6, 6), requires_grad=True)
+    ds3 = torch.randn((2, 5, 6, 6, 6), requires_grad=True)
+    loss = crit((wt_logit, [cls_logit, ds2, ds3]), tgt_cls)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert ds2.grad is not None and ds3.grad is not None
+
+    # Verify soft one-hot CE normalization matches integer weighted CE on pure hard one-hot
+    ce_w = crit.ce_w.to(cls_logit.device)
+    l_int = crit._cls_loss_one_scale(cls_logit.detach(), tgt_cls)
+    l_soft = crit._cls_loss_one_scale(cls_logit.detach(), tgt_oh)
+    # Soft path omits focal term or matches weighted CE + dice; check both are finite and positive
+    assert torch.isfinite(l_int) and torch.isfinite(l_soft)
+    denom = ce_w[tgt_cls].sum().clamp(min=1e-8)
+    expected_ce = torch.nn.functional.cross_entropy(cls_logit.detach(), tgt_cls, weight=ce_w, reduction="mean")
+    manual_ce = torch.nn.functional.cross_entropy(cls_logit.detach(), tgt_cls, weight=ce_w, reduction="none").sum() / denom
+    assert torch.allclose(expected_ce, manual_ce, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# 13. Postprocessing, NSD, ECE & 6-Region Lesion-Wise Metrics
+# ---------------------------------------------------------------------------
+def test_remove_small_conn3_inclusive_and_postprocess_holes(brats_mod, monkeypatch):
+    # Diagonal 2-voxel component (26-connected, conn=3) with sz=2 (>= sz) must be kept
+    mask = torch.zeros((6, 6, 6), dtype=torch.bool)
+    mask[1, 1, 1] = True
+    mask[2, 2, 2] = True
+    kept = brats_mod.remove_small(mask, 2, conn=3)
+    assert int(kept.sum().item()) == 2
+    removed = brats_mod.remove_small(mask, 3, conn=3)
+    assert int(removed.sum().item()) == 0
+
+    # postprocess: no BG holes inside >=50-voxel contiguous WT, preserves 5-voxel internal ET focus
+    monkeypatch.setattr(brats_mod, "MIN_COMPONENT_VOXELS", 50)
+    probs = torch.zeros((1, 5, 12, 12, 12), dtype=torch.float32)
+    probs[:, 0] = 0.9
+    # Contiguous 4x4x4 = 64-voxel tumor: 59 ED (cls 4) + 5 ET (cls 1)
+    tumor = torch.zeros((12, 12, 12), dtype=torch.bool)
+    tumor[2:6, 2:6, 2:6] = True
+    et_foci = torch.zeros((12, 12, 12), dtype=torch.bool)
+    et_foci[3, 3, 2:6] = True
+    et_foci[3, 4, 3] = True  # 5 voxels
+    ed_foci = tumor & ~et_foci
+    probs[0, 0, tumor] = 0.05
+    probs[0, 4, ed_foci] = 0.95
+    probs[0, 1, et_foci] = 0.95
+
+    # Isolated 8-voxel CC FP island outside WT
+    fp_island = torch.zeros((12, 12, 12), dtype=torch.bool)
+    fp_island[9:11, 9:11, 9:11] = True
+    probs[0, 0, fp_island] = 0.05
+    probs[0, 3, fp_island] = 0.95
+
+    pred, fps = brats_mod.postprocess(probs, already_probs=True)
+    assert int((pred[0, tumor] > 0).all()) == 1, "Contiguous WT must not have 0 holes punched inside it"
+    assert int((pred[0] == 1).sum().item()) == 5, "Small internal ET focus must be preserved"
+    assert int((pred[0, fp_island] == 0).all()) == 1, "Isolated <50-voxel WT FP island must be removed"
+    assert fps[0].get("c3") == 8
+
+
+def test_compute_nsd_spacing_empty_and_ece_endpoint(brats_mod):
+    empty = brats_mod.np.zeros((8, 8, 8), dtype=bool)
+    assert brats_mod.compute_nsd(empty, empty) == 1.0
+
+    box = brats_mod.np.zeros((8, 8, 8), dtype=bool)
+    box[2:5, 2:5, 2:5] = True
+    assert brats_mod.compute_nsd(box, empty) == 0.0
+    assert brats_mod.compute_nsd(empty, box) == 0.0
+
+    # 1-voxel shift along axis 0: 1.0mm <= tol=1.0 under isotropic (1,1,1), 2.0mm > tol=1.0 under (2,1,1)
+    shifted = brats_mod.np.zeros((8, 8, 8), dtype=bool)
+    shifted[3:6, 2:5, 2:5] = True
+    nsd_iso = brats_mod.compute_nsd(shifted, box, tol=1.0, spacing=(1.0, 1.0, 1.0))
+    nsd_aniso = brats_mod.compute_nsd(shifted, box, tol=1.0, spacing=(2.0, 1.0, 1.0))
+    assert nsd_iso == pytest.approx(1.0, abs=1e-6)
+    assert nsd_aniso < 1.0
+
+    # ece_fn includes prob == 1.0 in last bin
+    p = brats_mod.np.array([1.0], dtype=brats_mod.np.float32)
+    l = brats_mod.np.array([0.0], dtype=brats_mod.np.float32)
+    assert brats_mod.ece_fn(p, l, nb=10) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_calculate_metrics_6_regions_lesion_wise_per_case(brats_mod):
+    B, D, H, W = 2, 16, 16, 16
+    target = torch.zeros((B, D, H, W), dtype=torch.long)
+    probs = torch.zeros((B, 5, D, H, W), dtype=torch.float32)
+    probs[:, 0] = 0.9
+
+    # Case 0: ET GT = 8 voxels (2x2x2), pred ET = 16 voxels (4x2x2 overlapping GT -> full matched pred = 16)
+    # Lesion Dice for ET in case 0 = 2*8 / (16 + 8) = 2/3 (NOT 1.0!)
+    target[0, 2:4, 2:4, 2:4] = 1
+    target[0, 6:8, 6:8, 6:8] = 2  # NET
+    target[0, 10:12, 2:4, 2:4] = 3  # CC
+    target[0, 10:12, 10:12, 10:12] = 4  # ED
+
+    # Build matching predictions + ET over-segmentation
+    probs[0, 0] = 0.02
+    probs[0, 1, 2:6, 2:4, 2:4] = 0.95  # 16 voxels ET
+    probs[0, 2, 6:8, 6:8, 6:8] = 0.95
+    probs[0, 3, 10:12, 2:4, 2:4] = 0.95
+    probs[0, 4, 10:12, 10:12, 10:12] = 0.95
+    # Fill remaining BG voxels with BG prob 0.95
+    fg0 = (probs[0, 1:].max(dim=0).values > 0.5)
+    probs[0, 0, ~fg0] = 0.95
+
+    # Case 1: Empty ET GT with an ET FP (empty-GT FP -> ET_lesion_dice=0.0); CC absent in both (-1.0)
+    target[1, 10:12, 10:12, 10:12] = 4  # ED only
+    probs[1, 0] = 0.95
+    probs[1, 0, 2:4, 2:4, 2:4] = 0.05
+    probs[1, 1, 2:4, 2:4, 2:4] = 0.95  # ET FP
+    probs[1, 0, 10:12, 10:12, 10:12] = 0.05
+    probs[1, 4, 10:12, 10:12, 10:12] = 0.95  # ED TP
+
+    md, cd, lm, per_case = brats_mod.calculate_metrics(
+        probs, target, already_argmaxed=False, already_probs=True, return_per_case=True
+    )
+    assert len(per_case) == 2
+    for reg in ("WT", "TC", "ET", "NET", "CC", "ED"):
+        assert reg in cd
+        assert f"{reg}_lesion_dice" in lm
+        assert f"{reg}_lesion_nsd" in lm
+        assert f"{reg}_lesion_recall" in lm
+        assert f"{reg}_fp_components" in lm
+
+    # Case 0 ET lesion_dice = 2/3, Case 1 ET lesion_dice = 0.0 -> mean = 1/3
+    assert per_case[0]["lesion"]["ET_lesion_dice"] == pytest.approx(2.0 / 3.0, abs=1e-5)
+    assert per_case[1]["lesion"]["ET_lesion_dice"] == pytest.approx(0.0, abs=1e-6)
+    assert per_case[1]["lesion"]["ET_fp_components"] == 1
+    assert lm["ET_lesion_dice"] == pytest.approx(1.0 / 3.0, abs=1e-5)
+
+    # CC absent in Case 1 (-1.0) -> ignored in batch mean, so CC equals Case 0's 1.0
+    assert per_case[1]["lesion"]["CC_lesion_dice"] == -1.0
+    assert lm["CC_lesion_dice"] == pytest.approx(1.0, abs=1e-6)
+
+    # No +1e-5 smoothing: exact 0.0 on empty-GT FP
+    assert per_case[1]["class_dice"]["ET"] == 0.0
+    assert per_case[1]["class_dice"]["c1"] == 0.0
+
+    # Calibration keys distinguish ET (et_brier/et_ece) from CC (c3_brier/c3_ece)
+    assert "et_brier" in lm and "et_ece" in lm
+    assert "c3_brier" in lm and "c3_ece" in lm
+    assert "c4_brier" in lm and "c4_ece" in lm
+    assert abs(lm["et_brier"] - lm["c3_brier"]) > 1e-4
+
+
+def test_combined_score_and_floor_ok_contracts(brats_mod):
+    # combined_score uses 6-region lesion Dice+NSD, excludes -1.0, penalizes 0.0
+    lm = {
+        "WT_lesion_dice": 0.8, "WT_lesion_nsd": 0.6,
+        "TC_lesion_dice": 0.4, "TC_lesion_nsd": 0.2,
+        "ET_lesion_dice": -1.0, "ET_lesion_nsd": -1.0,
+        "NET_lesion_dice": -1.0, "NET_lesion_nsd": -1.0,
+        "CC_lesion_dice": -1.0, "CC_lesion_nsd": -1.0,
+        "ED_lesion_dice": -1.0, "ED_lesion_nsd": -1.0,
+    }
+    assert brats_mod.combined_score({}, lm) == pytest.approx(0.5, abs=1e-6)
+
+    lm_fp = dict(lm, ET_lesion_dice=0.0, ET_lesion_nsd=0.0)
+    assert brats_mod.combined_score({}, lm_fp) == pytest.approx(1.0 / 3.0, abs=1e-6)
+
+    # floor_ok includes c4, rejects 0 predictions, rejects all -1
+    good = {"WT_recall": 0.7, "c1": 0.2, "c2": 0.2, "c3": 0.2, "c4": 0.2}
+    assert brats_mod.floor_ok(good) is True
+    assert brats_mod.floor_ok(dict(good, c4=0.0)) is False
+    assert brats_mod.floor_ok(dict(good, c1=0.0)) is False
+    assert brats_mod.floor_ok({"WT_recall": 0.7, "c1": -1.0, "c2": -1.0, "c3": -1.0, "c4": -1.0}) is False
+    assert brats_mod.floor_ok({"WT_recall": 0.59, "c1": 0.5, "c2": 0.5, "c3": 0.5, "c4": 0.5}) is False
+
+
+# ---------------------------------------------------------------------------
+# 14. Validate, Validate HD95, LR Plateau Persistence, R4 Cadence & R1 Freeze
+# ---------------------------------------------------------------------------
+def test_validate_no_hnm_leak_and_validate_hd95_full_spacing(brats_mod, tmp_path):
+    files = []
+    for i, sp in enumerate([(1.0, 1.0, 1.0), (2.0, 2.0, 2.0)]):
+        p = tmp_path / f"BraTS-PED-0001{i}-000.pt"
+        _make_synthetic_scan(p, shape=(32, 32, 32), seed=10 + i)
+        raw = torch.load(p, map_location="cpu", weights_only=False)
+        raw["spacing"] = sp
+        torch.save(raw, p)
+        files.append(str(p))
+
+    vds = brats_mod.ImprovedBraTSDataset(files, (32, 32, 32), patches_per_scan=1, is_training=False, max_cache_gb=1.0, num_workers=0)
+    vld = torch.utils.data.DataLoader(vds, batch_size=1, shuffle=False, num_workers=0)
+    model = brats_mod.UNet3D(f=8, use_sigmoid=True).to(torch.device("cpu"))
+    crit = brats_mod.SegLoss().to(torch.device("cpu"))
+
+    brats_mod.hard_negative_miner.reset()
+    raw_m, post_m = brats_mod.validate(model, vld, crit, torch.device("cpu"))
+    assert len(brats_mod.hard_negative_miner) == 0, "validate() must never update hard_negative_miner"
+    assert "WT_lesion_dice" in post_m["lesion"] and "ED_lesion_dice" in post_m["lesion"]
+    assert raw_m["loss"] >= 0.0
+
+    # validate_hd95 evaluates all val_files when n=None and returns full-vol keys
+    hd = brats_mod.validate_hd95(model, files, torch.device("cpu"), n=None, epoch=1, dataset_cache=vds)
+    assert hd["n_cases"] == 2
+    assert "tc_dice" in hd and "tc_hd95" in hd
+    assert "combined_score" in hd and "floor_ok" in hd and "lesion" in hd
+    assert vds.get_spacing(files[1]) == (2.0, 2.0, 2.0)
+
+
+def test_cli_full_val_flags_and_lr_plateau_persistence(brats_mod, tmp_path):
+    # CLI flag & resume command contracts (isolated to tmp_path/cli_out)
+    cli_out = tmp_path / "cli_out"
+    args_l4 = brats_mod.parse_args(["--output-dir", str(cli_out), "--calibrate-l4"])
+    brats_mod._apply_cli_config(args_l4)
+    assert brats_mod.HD95_EVAL_INTERVAL == 3
+    assert brats_mod.EPOCHS == 15
+
+    args_def = brats_mod.parse_args(["--output-dir", str(cli_out)])
+    brats_mod._apply_cli_config(args_def)
+    assert brats_mod.HD95_EVAL_INTERVAL == 5
+    resume_cmd = brats_mod.build_resume_command(args_def)
+    assert "--hd95-interval 5" in resume_cmd
+    assert "--full-val-interval" not in resume_cmd
+
+    args_fv = brats_mod.parse_args(["--output-dir", str(cli_out), "--full-val-interval", "2", "--full-val-max-cases", "3"])
+    brats_mod._apply_cli_config(args_fv)
+    assert brats_mod.FULL_VAL_INTERVAL == 2
+    assert brats_mod.FULL_VAL_MAX_CASES == 3
+    resume_fv = brats_mod.build_resume_command(args_fv)
+    assert "--full-val-interval 2" in resume_fv
+    assert "--full-val-max-cases 3" in resume_fv
+
+    # Checkpoint persistence of lr_plateau_mul & last_full_val_ep
+    model = brats_mod.UNet3D(f=8, use_sigmoid=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    plateau_state = {"mul": 0.7}
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda ep: plateau_state["mul"])
+    scaler = brats_mod._make_grad_scaler(torch.device("cpu"))
+    ckpt = tmp_path / "ckpt_plat.pt"
+    brats_mod.save_checkpoint(
+        str(ckpt), model, opt, sched, scaler, epoch=3, best_score=0.5,
+        best_pd=0.5, best_wt=0.5, best_tc=0.5, best_prec=0.5, pat=1, plt_cnt=2, prw=0.4,
+        history=[], flags={}, gn_ema_state={"ema": 1.0, "seeded": True},
+        lr_plateau_mul=0.7, last_full_val_ep=3,
+    )
+    opt2 = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    sched2 = torch.optim.lr_scheduler.LambdaLR(opt2, lambda ep: plateau_state["mul"])
+    _, st2, _ = brats_mod.load_checkpoint(str(ckpt), model, opt2, sched2, scaler, torch.device("cpu"))
+    assert st2["lr_plateau_mul"] == pytest.approx(0.7)
+    assert st2["last_full_val_ep"] == 3
+    sched2.step()
+    assert opt2.param_groups[0]["lr"] == pytest.approx(1e-3 * 0.7)
+
+
+def test_r4_validation_cadence_and_jsonl_fields(brats_mod, tmp_path, monkeypatch):
+    # R4 validation cadence in run_training: interval=3, epochs=4, skip_ep1=True -> runs on ep 3 and ep 4
+    data_dir = tmp_path / "data_r4"
+    files = [str(p) for p in _populate_synthetic_dataset(data_dir, n_valid=3, include_skull_stripped=False)]
+    monkeypatch.setattr(brats_mod, "EPOCHS", 4)
+    monkeypatch.setattr(brats_mod, "HD95_EVAL_INTERVAL", 3)
+    monkeypatch.setattr(brats_mod, "FULL_VAL_INTERVAL", None)
+    monkeypatch.setattr(brats_mod, "HD95_SKIP_EP1", True)
+    monkeypatch.setattr(brats_mod, "EARLY_STOPPING_PATIENCE", 10)
+
+    full_val_epochs = []
+    real_hd95 = brats_mod.validate_hd95
+
+    def _spy_hd95(m, vf, dev, n=None, epoch=0, use_tta=False, dataset_cache=None):
+        full_val_epochs.append(epoch)
+        return real_hd95(m, vf, dev, n=n, epoch=epoch, use_tta=use_tta, dataset_cache=dataset_cache)
+
+    monkeypatch.setattr(brats_mod, "validate_hd95", _spy_hd95)
+    brats_mod.run_training(files[:2], files[2:])
+    assert full_val_epochs == [3, 4], f"Expected full-val on [3, 4], got {full_val_epochs}"
+
+    rows = [
+        json.loads(line)
+        for line in Path(brats_mod.METRICS_PATH).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [r["full_val_ran"] for r in rows] == [False, False, True, True]
+    assert rows[0]["full_combined_score"] is None
+    assert rows[0]["full_wt_lesion_dice"] is None
+    assert isinstance(rows[2]["full_combined_score"], float)
+    assert isinstance(rows[3]["full_wt_lesion_dice"], float)
+
+
+def test_r1_architecture_freeze_unet3d_contract(brats_mod):
+    model = brats_mod.UNet3D(in_ch=5, nc=5, f=24, use_sigmoid=True)
+    sd = model.state_dict()
+    expected_prefixes = (
+        "e1.", "p1.", "e2.", "p2.", "e3.", "p3.", "bot.",
+        "u3.", "d3.", "u2.", "d2.", "u1.", "d1.",
+        "wt_head.", "cls_refine.", "cls_head.", "ds_cls_d2.", "ds_cls_d3.", "final.",
+    )
+    for prefix in expected_prefixes:
+        assert any(k.startswith(prefix) for k in sd), f"Missing state_dict keys for {prefix}"
+
+    assert sd["e1.0.weight"].shape == (24, 5, 3, 3, 3)
+    assert sd["bot.0.weight"].shape == (192, 96, 3, 3, 3)
+    assert sd["wt_head.weight"].shape == (1, 24, 1, 1, 1)
+    assert sd["cls_head.weight"].shape == (5, 24, 1, 1, 1)
+    assert sd["ds_cls_d2.weight"].shape == (5, 48, 1, 1, 1)
+    assert sd["ds_cls_d3.weight"].shape == (5, 96, 1, 1, 1)
+
+    x = torch.randn(1, 5, 16, 16, 16)
+    model.train()
+    tr_out = model(x)
+    assert isinstance(tr_out, tuple) and len(tr_out) == 2
+    (wt_tr, cls_list), aux = tr_out
+    assert aux == {}
+    assert wt_tr.shape == (1, 1, 16, 16, 16)
+    assert isinstance(cls_list, list) and len(cls_list) == 3
+
+    model.eval()
+    with torch.no_grad():
+        ev_out = model(x)
+    assert isinstance(ev_out, tuple) and len(ev_out) == 2
+    assert ev_out[0].shape == (1, 1, 16, 16, 16)
+    assert ev_out[1].shape == (1, 5, 16, 16, 16)
+

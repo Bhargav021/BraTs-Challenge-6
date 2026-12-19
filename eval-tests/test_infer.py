@@ -12,6 +12,11 @@ B = infer.B
 SHAPE = (48, 48, 40)
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_layout(monkeypatch):
+    monkeypatch.setattr(infer, "TRAIN_HW", SHAPE[1:])  # let the tiny fake scans pass the layout guard
+
+
 @pytest.fixture
 def small_model(monkeypatch):
     monkeypatch.setattr(B, "INIT_FILTERS", 8)
@@ -70,6 +75,16 @@ def test_failed_case_recorded(tmp_path, small_model):
     meta = json.loads((tmp_path / "out" / "meta.json").read_text())
     assert [f["id"] for f in meta["failed"]] == ["C"] and meta["n_ok"] == 1
     assert (tmp_path / "out" / "A.npz").exists()
+
+
+def test_wrong_layout_case_recorded_as_failed(tmp_path, small_model):
+    args = _make(tmp_path, val_ids=("A.pt", "C.pt"))
+    bad = tmp_path / "data" / "C.pt"
+    torch.save({"image": torch.randn(5, 48, 48, 48).half(), "label": torch.zeros(48, 48, 48, dtype=torch.int64)}, bad)
+    assert infer.main(args) == 0
+    meta = json.loads((tmp_path / "out" / "meta.json").read_text())
+    assert [f["id"] for f in meta["failed"]] == ["C"] and "training layout" in meta["failed"][0]["error"]
+    assert meta["n_ok"] == 1 and not (tmp_path / "out" / "C.npz").exists()
 
 
 def test_no_gate_flag_sets_global(tmp_path, small_model, monkeypatch):

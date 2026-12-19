@@ -299,6 +299,15 @@ def _regions(c):
     return c["sc"]["regions"].items() if c["sc"] else ()
 
 
+def s00_never_detected(c: dict) -> list:
+    # empty-empty cases score 1.0, so a class with TP 0 can still show a high Dice mean
+    return [F(f"S00:{r}", "LOSS", "high", f"{r} never detected: TP 0 against {v['n_gt_lesions']} kept GT lesions",
+              [f"{r} TP=0 FN={v['n_fn']}; Dice mean {v['dice_mean']:.3f} is credit for empty cases only"],
+              ["CLS_CE_WEIGHTS", "DualHeadSegLoss._cls_loss_one_scale", "ImprovedBraTSDataset._sample"],
+              "Ignore this region's Dice mean; the class is not learned.")
+            for r, v in _regions(c) if v["n_tp"] == 0 and v["n_gt_lesions"] > 0]
+
+
 def s01_region_zero(c: dict) -> list:
     return [F(f"S01:{r}", "LOSS", "high", f"{r} lesion Dice ~0 where present",
               [f"{r} mean lesion Dice over {v['n_gt_present']} GT-present cases = {v['dice_mean_present']:.3f}"],
@@ -394,7 +403,7 @@ def s09_boundary(c: dict) -> list:
 RULES = [l01_run_incomplete, l02_code_mismatch, l03_class_never_predicted, l04_floor_fooled, l06_hd95_stale,
          l07_amp_overflow, l08_grad_spikes, l09_ckpt_bloat, l10_epoch_overhead, l11_dead_aux, l12_wt_recall_swing,
          l13_small_lesions, l14_patch_vs_full, l15_val_divergence, l16_feature_collapse,
-         s01_region_zero, s02_fn_dominant, s03_fp_dominant, s04_empty_hallucination, s05_small_miss,
+         s00_never_detected, s01_region_zero, s02_fn_dominant, s03_fp_dominant, s04_empty_hallucination, s05_small_miss,
          s06_label_noise, s07_soft_signal, s08_gating_cost, s09_boundary]
 
 

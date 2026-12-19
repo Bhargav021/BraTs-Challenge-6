@@ -51,7 +51,7 @@ def test_log_rules_fire_on_fixture():
 def test_scorecard_rules(synth, tmp_path):
     (tmp_path / "train.log").write_text("")  # log rules have nothing to say
     got = _ids(diagnose(tmp_path, scorecard=synth))
-    assert got == {"S01:ET", "S02:ET", "S03:NET", "S03:ED", "S03:WT", "S04:ED", "S05:ET", "S06:ED",
+    assert got == {"S00:ET", "S01:ET", "S02:ET", "S03:NET", "S03:ED", "S03:WT", "S04:ED", "S05:ET", "S06:ED",
                    "S07:ET", "S07:ED", "S09"}
     s07 = next(f for f in diagnose(tmp_path, scorecard=synth) if f["id"] == "S07:ET")
     assert "never committed" in s07["title"]

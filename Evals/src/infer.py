@@ -21,12 +21,13 @@ import numpy as np
 import torch
 from scipy import ndimage
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "codebase" / "Bratsv18.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import Bratsv18 as B  # noqa: E402
 
 _CONN26 = np.ones((3, 3, 3), bool)
+TRAIN_HW = (240, 155)  # (H, W) of the training cache layout (C, D, H, W)
 
 
 def _ids(splits: Path, split: str) -> list:
@@ -48,6 +49,12 @@ def _label_audit(lab: np.ndarray) -> dict:
 
 
 def _predict_case(model, raw: dict, device) -> dict:
+    # Training cache (InputScans_Final) is (D, 240, 155) with D cropped per case. Kaggle
+    # brats-dataset is (155, 240, 240): permuted + flipped, scored 2026-12-17 as garbage.
+    # ponytail: shape-only guard; store an orientation code in the .pt when the cache is rebuilt.
+    if tuple(raw["label"].shape[1:]) != TRAIN_HW or raw["image"].shape[1:] != raw["label"].shape:
+        raise ValueError(f"image {tuple(raw['image'].shape)} / label {tuple(raw['label'].shape)} "
+                         f"is not the training layout (C, D, {TRAIN_HW[0]}, {TRAIN_HW[1]}) / (D, {TRAIN_HW[0]}, {TRAIN_HW[1]})")
     spacing = B._extract_spacing(raw)  # returns the DEFAULT_VOXEL_SPACING object itself on fallback
     img = B.nnunet_normalization(raw.pop("image").float())  # (C, D, H, W)
     gt = raw.pop("label").numpy().astype(np.uint8)          # (D, H, W); labels are 0..4
