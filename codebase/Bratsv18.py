@@ -3630,6 +3630,8 @@ def input_spec() -> dict:
 def apply_input_spec(spec: dict, clahe_dir: "str | None") -> None:
     """Set the input-spec globals from a spec dict. in_ch is derived: 5 for v1, 4 + len(clahe_mods) for v2."""
     global CACHE_VERSION, CLAHE_MODS, CLAHE_DIR, GRAD_IDX, IN_CHANNELS
+    if spec["cache"] not in ("v1", "v2"):  # YAML configs and checkpoint specs skip argparse `choices`
+        raise ValueError(f"--cache must be v1 or v2, got {spec['cache']!r}")
     if spec["clahe_mods"] and not clahe_dir:
         raise ValueError("--clahe-mods needs --clahe-dir (load_case ignores clahe_mods without a sidecar dir)")
     CACHE_VERSION, CLAHE_DIR = spec["cache"], clahe_dir
@@ -3733,8 +3735,8 @@ def _apply_cli_config(args):
     else:
         if not args.output_dir:  # the default paths point at the v18 artifacts on Drive
             raise ValueError("--cache v2 needs --output-dir (the default paths would overwrite the v18 artifacts)")
-        if not (args.splits_file and os.path.exists(args.splits_file)):
-            raise ValueError(f"--cache v2 needs an existing --splits-file, got {args.splits_file!r}")
+        if not (args.splits_file and os.path.exists(args.splits_file) and os.path.getsize(args.splits_file) > 0):
+            raise ValueError(f"--cache v2 needs an existing non-empty --splits-file, got {args.splits_file!r}")
         for flag, mods in (("--clahe-mods", clahe), ("--grad-channels", grad)):
             if bad := [m for m in mods if m not in MODS]:
                 raise ValueError(f"{flag}: unknown modality {bad}, expected {list(MODS)}")

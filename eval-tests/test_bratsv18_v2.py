@@ -81,3 +81,19 @@ def test_locked_split_excludes_match_ids_without_pt(brats_mod, tmp_path):
     s = tmp_path / "s.json"; s.write_text(json.dumps({"train_ids": ["X-1"], "val_ids": ["X-2"]}))
     with pytest.raises(ValueError, match="Excluded"):
         brats_mod.load_or_create_splits(files, str(s), exclude_ids="X-2.pt")
+
+
+@pytest.mark.parametrize("bad", ["v3", "V1", "2"])
+def test_config_cache_value_validated(brats_mod, v2_cache, tmp_path, bad):
+    p = tmp_path / "c.yaml"   # YAML values skip argparse `choices`, so parse_args accepts them
+    p.write_text(f"cache: {bad}\noutput_dir: {tmp_path / 'o'}\nsplits_file: {v2_cache['splits']}\n")
+    a = brats_mod.parse_args(["--config", str(p)])
+    with pytest.raises(ValueError, match=f"--cache.*{bad}"):
+        brats_mod._apply_cli_config(a)
+
+
+def test_v2_rejects_empty_splits_file(brats_mod, tmp_path):
+    s = tmp_path / "s.json"; s.touch()
+    with pytest.raises(ValueError, match="splits"):
+        brats_mod._apply_cli_config(brats_mod.parse_args(["--cache", "v2", "--output-dir", str(tmp_path / "o"), "--splits-file", str(s)]))
+    assert s.stat().st_size == 0
