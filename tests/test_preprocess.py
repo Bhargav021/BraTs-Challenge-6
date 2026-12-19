@@ -361,6 +361,29 @@ def test_load_case_sidecar_mismatch_raises(tmp_path, over, msg):
         pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")
 
 
+def test_load_case_selects_clahe_mods(tmp_path):
+    c = _write_base(tmp_path)
+    s = _sidecar(c)  # mods ["t2f", "t1c"]; stats are 1.0 for t2f and 2.0 for t1c
+    torch.save(s, tmp_path / "clahe.pt")
+    b, cp = tmp_path / "base.pt", tmp_path / "clahe.pt"
+    full = pp.load_case(b, cp)
+    one = pp.load_case(b, cp, clahe_mods=["t1c"])
+    i = s["mods"].index("t1c")
+    assert one["image"].shape[0] == 5
+    assert torch.equal(one["image"][:4], full["image"][:4])
+    assert torch.equal(one["image"][4], s["clahe"][i])
+    for k in ("lo", "hi", "mean", "std"):
+        assert one["stats"][k].shape == (5,) and one["stats"][k][4] == s["stats"][k][i]
+    assert torch.equal(pp.load_case(b, cp, clahe_mods=None)["image"], full["image"])
+
+
+def test_load_case_unknown_clahe_mod_raises(tmp_path):
+    c = _write_base(tmp_path)
+    torch.save(_sidecar(c), tmp_path / "clahe.pt")
+    with pytest.raises(ValueError, match="t2w"):
+        pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt", clahe_mods=["t2w"])
+
+
 # ---------------------------------------------------------------- CLAHE sidecar
 def test_clahe_shape_range_bbox(tmp_path):
     c = _build(tmp_path)[2]

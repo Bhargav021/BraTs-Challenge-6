@@ -224,9 +224,11 @@ def write_nifti(arr, meta, path):
     nib.save(nib.Nifti1Image(np.asarray(arr, np.uint8), meta["affine_native"]), path)
 
 
-def load_case(base_path, clahe_path=None):
+def load_case(base_path, clahe_path=None, clahe_mods=None):
     """Base cache (+ CLAHE sidecar) -> dict(image f16 (4|6,...), label, mask, stats, meta). Raw f16: the caller
-    normalises per patch / volume. Raises if sidecar version, layout, bbox or shape differ from the base."""
+    normalises per patch / volume. Raises if sidecar version, layout, bbox or shape differ from the base.
+    `clahe_mods=None` appends every sidecar channel in sidecar order; a list appends only those, in that order
+    (unknown mod -> ValueError). Stats rows follow the same selection."""
     b = torch.load(base_path, weights_only=False)  # our own cache files (numpy inside meta)
     meta, image, stats = b["meta"], b["image"], dict(b["meta"]["norm_stats"])
     if clahe_path is not None:
@@ -237,8 +239,9 @@ def load_case(base_path, clahe_path=None):
             raise ValueError(f"sidecar bbox {c['bbox']} != base {meta['bbox']}")
         if tuple(c["clahe"].shape[1:]) != tuple(image.shape[1:]):
             raise ValueError(f"sidecar shape {tuple(c['clahe'].shape)} != base {tuple(image.shape)}")
-        image = torch.cat([image, torch.as_tensor(c["clahe"])])
-        stats = {k: np.concatenate([stats[k], c["stats"][k]]) for k in stats}
+        sel = list(range(len(c["mods"]))) if clahe_mods is None else [list(c["mods"]).index(m) for m in clahe_mods]
+        image = torch.cat([image, torch.as_tensor(c["clahe"])[sel]])
+        stats = {k: np.concatenate([stats[k], np.asarray(c["stats"][k])[sel]]) for k in stats}
     return dict(image=image, label=b["label"], mask=b["mask"], stats=stats, meta=meta)
 
 
