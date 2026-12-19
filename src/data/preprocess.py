@@ -101,13 +101,13 @@ def norm_stats(x64, mask, pct=(0.5, 99.5)):
 
 
 def normalize(x, stats, mask):
-    """Raw (C,...) float16/32/64, numpy or torch -> float32 z-score of clamp(x, lo, hi) inside mask; outside it every channel
+    """Raw (C,X,Y,Z) or (B,C,X,Y,Z) float16/32/64, numpy or torch, mask (X,Y,Z) -> float32 z-score of clamp(x, lo, hi) inside mask; outside it every channel
     is its air value z(lo) = (lo - mean) / std, not 0 (0 is the head's mean: a 1-2 SD step and a spurious edge ring at the
     head boundary and at crop padding). One function for the train patch, whole-volume inference and the container.
     Upcast first, so f16 storage is the only rounding."""
     is_t = torch.is_tensor(x)
     x = torch.as_tensor(x).float()
-    lo, hi, mean, std = (torch.as_tensor(np.asarray(stats[k]), dtype=torch.float32).reshape(-1, *[1] * (x.ndim - 1))
+    lo, hi, mean, std = (torch.as_tensor(np.asarray(stats[k]), dtype=torch.float32).reshape(-1, *[1] * np.ndim(mask))
                          for k in ("lo", "hi", "mean", "std"))
     z = (torch.where(torch.as_tensor(mask), x, lo).clamp(lo, hi) - mean) / std
     return z if is_t else z.numpy()
@@ -226,7 +226,7 @@ def write_nifti(arr, meta, path):
 
 def load_case(base_path, clahe_path=None, clahe_mods=None):
     """Base cache (+ CLAHE sidecar) -> dict(image f16 (4|6,...), label, mask, stats, meta). Raw f16: the caller
-    normalises per patch / volume. Raises if sidecar version, layout, bbox or shape differ from the base.
+    normalises per patch / volume. Raises if sidecar version, layout, bbox, shape or base cfg hash differ from the base.
     `clahe_mods=None` appends every sidecar channel in sidecar order; a list appends only those, in that order
     (unknown mod -> ValueError). Stats rows follow the same selection."""
     b = torch.load(base_path, weights_only=False)  # our own cache files (numpy inside meta)
@@ -239,6 +239,8 @@ def load_case(base_path, clahe_path=None, clahe_mods=None):
             raise ValueError(f"sidecar bbox {c['bbox']} != base {meta['bbox']}")
         if tuple(c["clahe"].shape[1:]) != tuple(image.shape[1:]):
             raise ValueError(f"sidecar shape {tuple(c['clahe'].shape)} != base {tuple(image.shape)}")
+        if c["cfg_hash"] != _sha1({"clahe": c["params"], "base": meta["cfg_hash"]}):  # clahe_cfg_hash, from the files' own values
+            raise ValueError("sidecar was built against a different base cfg than this base file")
         sel = list(range(len(c["mods"]))) if clahe_mods is None else [list(c["mods"]).index(m) for m in clahe_mods]
         image = torch.cat([image, torch.as_tensor(c["clahe"])[sel]])
         stats = {k: np.concatenate([stats[k], np.asarray(c["stats"][k])[sel]]) for k in stats}
@@ -287,7 +289,7 @@ def run_case(case_dir, split, cfg, out, clahe, stamp, force=False):
     row = dict(case_id=cid, split=split)
     bp, cp = out / "base" / f"{cid}.pt", out / "clahe" / f"{cid}.pt"
     need_b = force or not _fresh(bp, cfg["version"], cfg_hash(cfg), True)
-    need_c = clahe and (force or not _fresh(cp, cfg["version"], clahe_cfg_hash(cfg), False))
+    need_c = clahe and (force or need_b or not _fresh(cp, cfg["version"], clahe_cfg_hash(cfg), False))
     if not (need_b or need_c):
         return row
     try:

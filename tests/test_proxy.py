@@ -35,14 +35,16 @@ def _signal(rng, lab, sep):
 def _write(root, cid, x, lab, clahe=None):
     """Base file (and sidecar, channels [t2f, t1c]) in the cache v2 layout, whole box inside the mask."""
     mask, bbox = np.ones(SH, bool), tuple((0, s) for s in SH)
-    meta = dict(version="v2.0", layout="RAS", bbox=bbox, modalities=MODS, norm_stats=pp.norm_stats(x, mask))
+    meta = dict(version="v2.0", layout="RAS", bbox=bbox, modalities=MODS, norm_stats=pp.norm_stats(x, mask),
+                cfg_hash=pp.cfg_hash(CFG))
     for sub in ("base", "clahe"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     torch.save(dict(image=torch.from_numpy(x.astype(np.float16)), label=torch.from_numpy(lab),
                     mask=torch.from_numpy(mask), meta=meta), root / "base" / f"{cid}.pt")
     if clahe is not None:
         torch.save(dict(clahe=torch.from_numpy(clahe.astype(np.float16)), mods=["t2f", "t1c"], bbox=bbox,
-                        version="v2.0", layout="RAS", stats=pp.norm_stats(clahe, mask)), root / "clahe" / f"{cid}.pt")
+                        version="v2.0", layout="RAS", stats=pp.norm_stats(clahe, mask),
+                        params={}, cfg_hash=pp.clahe_cfg_hash({**CFG, "clahe": {}})), root / "clahe" / f"{cid}.pt")
 
 
 def _cases(root, n, sep, seed=0, **kw):

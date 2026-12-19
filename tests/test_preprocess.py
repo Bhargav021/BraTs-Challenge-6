@@ -316,6 +316,14 @@ def test_normalize_padding_consistent():
         assert np.array_equal(z[c, 5:-5, 5:-5, 5:-5], pp.normalize(x, st, mask)[c])  # crop interior unchanged
 
 
+def test_normalize_batched_matches_unbatched():
+    x, mask = _volume()
+    st = pp.norm_stats(x, mask)
+    z = pp.normalize(x[None], st, mask)  # (B,C,X,Y,Z): the stats must follow C, not broadcast over B
+    assert z.shape == (1, 4, *mask.shape)
+    assert np.array_equal(z, pp.normalize(x, st, mask)[None])
+
+
 # ---------------------------------------------------------------- loader
 def _write_base(tmp_path):
     d, seg, c = _build(tmp_path)
@@ -325,7 +333,7 @@ def _write_base(tmp_path):
 
 def _sidecar(c, **over):
     sh = tuple(c["image"].shape[1:])
-    s = dict(clahe=torch.rand(2, *sh).half(), mods=["t2f", "t1c"], params={}, bbox=c["meta"]["bbox"],
+    s = dict(clahe=torch.rand(2, *sh).half(), mods=["t2f", "t1c"], params={}, cfg_hash=pp.clahe_cfg_hash({**CFG, "clahe": {}}), bbox=c["meta"]["bbox"],
              version=c["meta"]["version"], layout=pp.LAYOUT, stats={k: np.array([1.0, 2.0]) for k in ("lo", "hi", "mean", "std")})
     return {**s, **over}
 
@@ -358,6 +366,15 @@ def test_load_case_sidecar_mismatch_raises(tmp_path, over, msg):
     c = _write_base(tmp_path)
     torch.save(_sidecar(c, **over), tmp_path / "clahe.pt")
     with pytest.raises(ValueError, match=msg):
+        pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")
+
+
+def test_load_case_rejects_sidecar_from_other_base_cfg(tmp_path):
+    c = _write_base(tmp_path)
+    torch.save(_sidecar(c), tmp_path / "clahe.pt")
+    pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")  # consistent pair loads
+    torch.save({**c, "meta": {**c["meta"], "cfg_hash": "0" * 40}}, tmp_path / "base.pt")  # base rebuilt under another cfg
+    with pytest.raises(ValueError, match="sidecar"):
         pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")
 
 
@@ -537,6 +554,15 @@ def test_run_case_skips_fresh_and_rebuilds_only_stale(tmp_path, monkeypatch):
     side = out / "clahe" / f"{CID}.pt"
     stale = torch.load(side, weights_only=False)
     assert stale["cfg_hash"] == pp.clahe_cfg_hash({**CFG, "version": "v9.9"})
+
+
+def test_cli_rebuilds_sidecar_when_base_rebuilt(tmp_path, monkeypatch):
+    raw, out = _raw(tmp_path)
+    d, _ = make_case(raw)
+    run = lambda: _writes(monkeypatch, lambda: pp.run_case(d, "train", CFG, out, True, {}))[1]
+    assert run() == ["base", "clahe"]
+    (out / "base" / f"{CID}.pt").unlink()  # base lost: the sidecar must be rebuilt from the same raw, not kept
+    assert run() == ["base", "clahe"]
 
 
 def test_run_case_no_clahe_builds_base_only(tmp_path, monkeypatch):
