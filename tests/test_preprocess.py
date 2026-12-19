@@ -1,0 +1,304 @@
+"""Cache v2 build + native inverse (ADR-001). Synthetic LPS NIfTI volumes; one real-case check."""
+import hashlib
+from pathlib import Path
+
+import nibabel as nib
+import numpy as np
+import pytest
+import torch
+import yaml
+from nibabel import orientations as ori
+from scipy import ndimage as ndi
+
+import src.data.preprocess as pp
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = yaml.safe_load((ROOT / "configs/cache_v2.yaml").read_text())
+MODS = ["t1c", "t1n", "t2f", "t2w"]
+SHAPE = (40, 44, 36)
+CID = "BraTS-PED-00001-000"
+LPS = ("L", "P", "S")
+
+
+def _head(shape=SHAPE):
+    """Ellipsoid head, native LPS array order."""
+    g = np.indices(shape).astype(float)
+    c = np.array([20, 22, 18.]).reshape(3, 1, 1, 1)
+    r = np.array([14, 16, 12.]).reshape(3, 1, 1, 1)
+    return (((g - c) / r) ** 2).sum(0) <= 1
+
+
+def _lps_affine(zooms=(1, 1, 1)):
+    a = np.diag([-zooms[0], -zooms[1], zooms[2], 1.0])
+    a[1, 3] = (SHAPE[1] - 1) * zooms[1]
+    return a
+
+
+def _save(arr, aff, path, axcodes, zero_sform=False):
+    """Write arr (LPS array order, affine aff) reoriented to axcodes; return the array as stored."""
+    img = nib.Nifti1Image(arr, aff)
+    img = img.as_reoriented(ori.ornt_transform(ori.io_orientation(aff), ori.axcodes2ornt(axcodes)))
+    if zero_sform:  # like 159/261 real seg files: valid data, all-zero sform
+        hdr = img.header.copy()
+        hdr.set_sform(np.zeros((4, 4)), code=1)
+        img = nib.Nifti1Image(np.asarray(img.dataobj), None, hdr)
+    nib.save(img, path)
+    return np.asarray(img.dataobj)
+
+
+def make_case(tmp_path, *, seg_dtype=np.uint16, zero_sform=False, with_seg=True, edit=None,
+              axcodes=LPS, noisy="t2w", zooms=(1, 1, 1), gain=1.0):
+    """Synthetic BraTS case dir. Returns (case_dir, seg as stored on disk or None)."""
+    rng = np.random.default_rng(0)
+    head = _head()
+    g = np.indices(SHAPE).astype(float)
+    blob = ((g - np.array([24, 24, 20.]).reshape(3, 1, 1, 1)) ** 2).sum(0) <= 16
+    aff = _lps_affine(zooms)
+    d = tmp_path / CID
+    d.mkdir()
+    for m, k in zip(MODS, (1.0, 0.8, 1.2, 1.5)):
+        v = head * (400 + 100 * rng.random(SHAPE)) + blob * 300.0
+        if m == noisy:
+            v = np.where(head, v, rng.uniform(1, 5, SHAPE))  # nonzero air, like 00014 / 00084
+        _save(v * k * gain, aff, d / f"{CID}-{m}.nii.gz", axcodes)
+    seg = None
+    if with_seg:
+        s = (blob * rng.integers(1, 5, SHAPE)).astype(np.int64)
+        if edit:
+            s[edit[0]] = edit[1]
+        seg = _save(s.astype(seg_dtype), aff, d / f"{CID}-seg.nii.gz", axcodes, zero_sform)
+    return d, seg
+
+
+def _build(tmp_path, **kw):
+    d, seg = make_case(tmp_path, **kw)
+    return d, seg, pp.build_case(d, CFG)
+
+
+# ---------------------------------------------------------------- orientation / inverse
+@pytest.mark.parametrize("axcodes", [LPS, ("P", "S", "R")])
+def test_roundtrip_exact(tmp_path, axcodes):
+    d, seg, c = _build(tmp_path, axcodes=axcodes)
+    assert seg.any()
+    assert c["label"].dtype == torch.uint8 and c["image"].dtype == torch.float16
+    assert c["mask"].dtype == torch.bool and c["image"].shape[0] == 4
+    back = pp.to_native(c["label"].numpy(), c["meta"])
+    assert back.dtype == np.uint8 and back.shape == seg.shape == c["meta"]["orig_shape"]
+    assert np.array_equal(back, seg)
+
+
+def test_layout_is_ras_cropped_to_bbox(tmp_path):
+    d, seg, c = _build(tmp_path)  # independent oracle: nibabel's own canonical reorientation
+    sl = tuple(slice(*b) for b in c["meta"]["bbox"])
+    t1c = nib.as_closest_canonical(nib.load(d / f"{CID}-t1c.nii.gz"))
+    assert nib.aff2axcodes(t1c.affine) == ("R", "A", "S")
+    assert np.array_equal(c["image"][0].numpy(), np.asarray(t1c.dataobj)[sl].astype(np.float16))
+    lab = nib.as_closest_canonical(nib.Nifti1Image(seg, nib.load(d / f"{CID}-t1c.nii.gz").affine))
+    assert np.array_equal(c["label"].numpy(), np.asarray(lab.dataobj)[sl])
+
+
+def test_affine_from_t1c_when_seg_sform_zero(tmp_path):
+    d, seg, c = _build(tmp_path, zero_sform=True)
+    assert not nib.load(d / f"{CID}-seg.nii.gz").affine[:3, :3].any()  # fixture really is degenerate
+    m = c["meta"]
+    assert np.array_equal(m["affine_native"], nib.load(d / f"{CID}-t1c.nii.gz").affine)
+    assert tuple(m["native_axcodes"]) == LPS
+    assert np.array_equal(pp.to_native(c["label"].numpy(), m), seg)
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.uint16, np.uint8])
+def test_seg_dtypes_cast_uint8(tmp_path, dtype):
+    d, seg, c = _build(tmp_path, seg_dtype=dtype)
+    assert seg.dtype == dtype and c["label"].dtype == torch.uint8
+    assert set(np.unique(c["label"].numpy())) <= {0, 1, 2, 3, 4}
+    assert np.array_equal(pp.to_native(c["label"].numpy(), c["meta"]), seg.astype(np.uint8))
+
+
+# 257 / 256 wrap to 1 / 0 in uint8, so only a check BEFORE the cast catches them
+@pytest.mark.parametrize("dtype,bad", [(np.uint16, 300), (np.int16, 300), (np.int16, -1), (np.uint16, 257), (np.int16, 256)])
+def test_seg_value_out_of_range_raises(tmp_path, dtype, bad):
+    d, _ = make_case(tmp_path, seg_dtype=dtype, edit=((20, 22, 18), bad))  # 300 would wrap to 44 in uint8
+    with pytest.raises(ValueError, match=r"\{0\.\.4\}"):
+        pp.build_case(d, CFG)
+
+
+def test_write_nifti_roundtrip(tmp_path):
+    d, seg, c = _build(tmp_path)
+    out = tmp_path / "pred.nii.gz"
+    pp.write_nifti(pp.to_native(c["label"].numpy(), c["meta"]), c["meta"], out)
+    r = nib.load(out)
+    assert r.get_data_dtype() == np.uint8
+    assert np.array_equal(r.affine, c["meta"]["affine_native"])
+    assert np.array_equal(np.asarray(r.dataobj), seg)
+
+
+# ---------------------------------------------------------------- head mask / crop
+def test_noisy_background_mask_is_head(tmp_path):
+    d, _, c = _build(tmp_path, noisy="t2w")
+    img, _, _ = pp.load_raw(d)
+    ell = _head()[::-1, ::-1, :]  # LPS native -> RAS
+    assert (img[3][~ell] > 0).all()  # fixture: t2w air is nonzero noise
+    m = pp.head_mask(img)
+    ref = ndi.binary_dilation(ell, iterations=2)
+    assert 2 * (m & ref).sum() / (m.sum() + ref.sum()) >= 0.95
+    assert not (ell & ~m).any()  # head fully covered
+    assert ndi.distance_transform_edt(~ell)[m].max() <= 2
+    # bbox < volume, and the cache mask is the bbox crop of this mask
+    assert all(hi - lo < n for (lo, hi), n in zip(c["meta"]["bbox"], SHAPE))
+    sl = tuple(slice(*b) for b in c["meta"]["bbox"])
+    assert np.array_equal(c["mask"].numpy(), m[sl]) and m[sl].sum() == m.sum()
+
+
+def test_label_outside_mask_raises(tmp_path):
+    d, _ = make_case(tmp_path, edit=((0, 0, 0), 1))  # tumour label in the air
+    with pytest.raises(ValueError, match="outside"):
+        pp.build_case(d, CFG)
+
+
+def test_val_case_without_seg(tmp_path):
+    d, seg, c = _build(tmp_path, with_seg=False)
+    assert seg is None and c["label"] is None and c["meta"]["label_counts"] is None
+    full = pp.to_native(np.zeros(tuple(hi - lo for lo, hi in c["meta"]["bbox"]), np.uint8), c["meta"])
+    assert full.shape == c["meta"]["orig_shape"] == SHAPE and not full.any()
+
+
+def test_spacing_must_be_1mm(tmp_path):
+    d, _ = make_case(tmp_path, zooms=(1, 1, 2))
+    with pytest.raises(ValueError, match="spacing"):
+        pp.build_case(d, CFG)
+
+
+def test_image_max_must_be_below_60000(tmp_path):
+    d, _ = make_case(tmp_path, gain=100)
+    with pytest.raises(ValueError, match="60000"):
+        pp.build_case(d, CFG)
+
+
+# ---------------------------------------------------------------- meta
+def test_meta_contents(tmp_path):
+    d, seg, c = _build(tmp_path)
+    m = c["meta"]
+    assert (m["version"], m["layout"], m["case_id"]) == ("v2.0", "RAS", CID)
+    assert list(m["modalities"]) == MODS and tuple(m["spacing"]) == (1.0, 1.0, 1.0)
+    assert m["label_counts"][1:] == np.bincount(seg.ravel(), minlength=5)[1:].tolist()  # labels all inside the bbox
+    assert sum(m["label_counts"]) == c["label"].numel()  # counts describe the stored (cropped) label
+    assert set(m["src_md5"]) == set(MODS) | {"seg"}
+    assert m["src_md5"]["t1c"] == hashlib.md5((d / f"{CID}-t1c.nii.gz").read_bytes()).hexdigest()
+    assert m["cfg_hash"] == pp.cfg_hash(CFG)
+    assert set(m["norm_stats"]) == {"lo", "hi", "mean", "std"}
+    assert all(np.asarray(v).shape == (4,) and np.asarray(v).dtype == np.float64 for v in m["norm_stats"].values())
+
+
+def test_build_norm_stats_from_f64_raw_inside_mask(tmp_path):
+    d, _, c = _build(tmp_path)
+    img, _, _ = pp.load_raw(d)
+    sl = (slice(None), *(slice(*b) for b in c["meta"]["bbox"]))
+    want = pp.norm_stats(img[sl], c["mask"].numpy())
+    got = c["meta"]["norm_stats"]
+    assert all(np.array_equal(got[k], want[k]) for k in want)
+    # not the f16-rounded image, and not the air: both would give different numbers
+    f16 = pp.norm_stats(c["image"].numpy().astype(np.float64), c["mask"].numpy())
+    assert any(not np.array_equal(got[k], f16[k]) for k in want)
+    assert any(not np.allclose(got[k], pp.norm_stats(img[sl], np.ones_like(c["mask"].numpy()))[k]) for k in want)
+
+
+def test_cfg_hash_ignores_paths_only():
+    assert pp.cfg_hash(CFG) == pp.cfg_hash({**CFG, "paths": {"out_root": "/elsewhere"}})
+    assert pp.cfg_hash(CFG) != pp.cfg_hash({**CFG, "head_mask": {"dilate": 3}})
+
+
+# ---------------------------------------------------------------- z-score
+def _volume():
+    """Gamma-distributed 'tissue' inside an ellipsoid mask, nonzero noise outside (must not enter the stats)."""
+    rng = np.random.default_rng(1)
+    shp = (20, 22, 18)
+    mask = (((np.indices(shp) - np.array([10, 11, 9]).reshape(3, 1, 1, 1)) / np.array([8, 9, 7]).reshape(3, 1, 1, 1)) ** 2).sum(0) <= 1
+    x = np.where(mask, rng.gamma(2.0, 300.0, (4, *shp)), rng.uniform(1, 5, (4, *shp)))
+    x[:, 0, 0, 0] = 1e4  # inside no mask: huge air outlier must not move lo/hi
+    return x, mask
+
+
+def test_norm_stats_inside_mask_from_percentiles():
+    x, mask = _volume()
+    st = pp.norm_stats(x, mask)
+    for c in range(4):
+        v = x[c][mask]
+        lo, hi = np.percentile(v, [0.5, 99.5])
+        cl = np.clip(v, lo, hi)
+        assert np.allclose([st["lo"][c], st["hi"][c], st["mean"][c], st["std"][c]], [lo, hi, cl.mean(), cl.std()])
+
+
+def test_normalize_zero_mean_unit_std_in_mask_zero_outside():
+    x, mask = _volume()
+    st = pp.norm_stats(x, mask)
+    z16 = pp.normalize(x.astype(np.float16), st, mask)
+    z32 = pp.normalize(x.astype(np.float32), st, mask)
+    assert z16.dtype == z32.dtype == np.float32
+    assert not z16[:, ~mask].any() and not z32[:, ~mask].any()
+    assert np.allclose(z32[:, mask].mean(1), 0, atol=1e-3) and np.allclose(z32[:, mask].std(1), 1, atol=1e-3)
+    assert np.abs(z16 - z32).max() < 0.01
+    lo, hi, mu, sd = (st[k].reshape(4, 1, 1, 1) for k in ("lo", "hi", "mean", "std"))
+    ref = (np.clip(x.astype(np.float32).astype(np.float64), lo, hi) - mu) / sd * mask
+    assert np.abs(z32 - ref).max() < 1e-4  # f32 in -> no hidden f16 rounding
+    t = pp.normalize(torch.from_numpy(x.astype(np.float16)), st, torch.from_numpy(mask))  # torch in -> torch out
+    assert t.dtype == torch.float32 and np.array_equal(t.numpy(), z16)
+
+
+# ---------------------------------------------------------------- loader
+def _write_base(tmp_path):
+    d, seg, c = _build(tmp_path)
+    torch.save(c, tmp_path / "base.pt")
+    return c
+
+
+def _sidecar(c, **over):
+    sh = tuple(c["image"].shape[1:])
+    s = dict(clahe=torch.rand(2, *sh).half(), mods=["t2f", "t1c"], params={}, bbox=c["meta"]["bbox"],
+             version=c["meta"]["version"], stats={k: np.array([1.0, 2.0]) for k in ("lo", "hi", "mean", "std")})
+    return {**s, **over}
+
+
+def test_load_case_base_only(tmp_path):
+    c = _write_base(tmp_path)
+    r = pp.load_case(tmp_path / "base.pt")
+    assert r["image"].dtype == torch.float16 and torch.equal(r["image"], c["image"])
+    assert torch.equal(r["label"], c["label"]) and torch.equal(r["mask"], c["mask"])
+    assert np.array_equal(r["stats"]["std"], c["meta"]["norm_stats"]["std"]) and r["meta"]["case_id"] == CID
+
+
+def test_load_case_with_sidecar_appends_channels_and_stats(tmp_path):
+    c = _write_base(tmp_path)
+    s = _sidecar(c)
+    torch.save(s, tmp_path / "clahe.pt")
+    r = pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")
+    assert r["image"].shape[0] == 6 and torch.equal(r["image"][4:], s["clahe"]) and torch.equal(r["image"][:4], c["image"])
+    assert r["stats"]["mean"].shape == (6,) and r["stats"]["lo"][4:].tolist() == [1.0, 2.0]
+    assert np.array_equal(r["stats"]["hi"][:4], c["meta"]["norm_stats"]["hi"])
+
+
+@pytest.mark.parametrize("over,msg", [
+    (dict(version="v9.9"), "version"),
+    (dict(layout="LPS"), "version"),
+    (dict(bbox=((0, 1), (0, 1), (0, 1))), "bbox"),
+    (dict(clahe=torch.zeros(2, 3, 3, 3).half()), "shape"),
+])
+def test_load_case_sidecar_mismatch_raises(tmp_path, over, msg):
+    c = _write_base(tmp_path)
+    torch.save(_sidecar(c, **over), tmp_path / "clahe.pt")
+    with pytest.raises(ValueError, match=msg):
+        pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")
+
+
+# ---------------------------------------------------------------- real case (needs the Drive mount)
+REAL = Path(CFG["paths"]["train_root"]) / "BraTS-PED-00008-000"
+
+
+@pytest.mark.skipif(not REAL.is_dir(), reason="raw case BraTS-PED-00008-000 not available")
+def test_f16_storage_error():
+    x64, seg, _ = pp.load_raw(REAL)
+    mask = pp.head_mask(x64, CFG["head_mask"]["dilate"])
+    assert not (seg[~mask] > 0).any()
+    st = pp.norm_stats(x64, mask, CFG["norm"]["percentiles"])
+    a = pp.normalize(x64, st, mask)
+    b = pp.normalize(x64.astype(np.float16), st, mask)  # the cache stores f16 raw; this is the only rounding
+    assert np.abs(a - b).max() < 0.01

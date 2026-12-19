@@ -1,3 +1,4 @@
+"""superseded by src/data/preprocess.py (ADR-001)"""
 import torch
 import numpy as np
 from skimage.filters import threshold_otsu
