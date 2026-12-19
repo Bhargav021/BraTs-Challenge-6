@@ -131,8 +131,18 @@ def build_case(case_dir, cfg, raw=None):
     `raw`: the load_raw(case_dir) result if the caller already holds it (the CLI reuses its float64 for CLAHE)."""
     img, seg, hdr = raw or load_raw(case_dir, cfg["modalities"])
     mask = head_mask(img, cfg["head_mask"]["dilate"])
-    if seg is not None and (n := int((seg[~mask] > 0).sum())):
-        raise ValueError(f"{hdr['case_id']}: {n} label voxels outside the head mask")
+    air, summ = np.empty((0, 4), np.int16), ""
+    if seg is not None and (out := (seg > 0) & ~mask).any():
+        d = ndi.distance_transform_edt(~mask)[out]
+        if (d < 2).any():  # touches the mask: may be real tumour the mask truncated
+            raise ValueError(f"{hdr['case_id']}: {int(out.sum())} label voxels outside the head mask, {int((d < 2).sum())} within 2 voxels of it")
+        # >= 2 voxels clear of the head: stray annotation in air, whatever its signal. Clear it, keep it recoverable (ADR-001)
+        air = np.c_[np.argwhere(out), seg[out]].astype(np.int16)  # rows [x, y, z, label], full RAS volume
+        seg = np.where(out, np.uint8(0), seg)
+        lo, hi = air[:, :3].min(0), air[:, :3].max(0)
+        summ = " ".join([*(f"label{k}:{c}" for k, c in zip(*np.unique(air[:, 3], return_counts=True))),
+                         f"ras_min[{','.join(map(str, lo))}] ras_max[{','.join(map(str, hi))}]",
+                         f"dmin={d.min():.1f} maxsig={img[:, out].max():.1f}"])
     bbox = tuple((int(s.start), int(s.stop)) for s in ndi.find_objects(mask.astype(np.uint8))[0])
     sl = tuple(slice(*b) for b in bbox)
     img, mask = img[(slice(None), *sl)], mask[sl]
@@ -140,7 +150,7 @@ def build_case(case_dir, cfg, raw=None):
     if img.max() >= 60000:
         raise ValueError(f"{hdr['case_id']}: max {img.max():.0f} >= 60000, float16 storage not safe")
     meta = dict(version=cfg["version"], layout=LAYOUT, **hdr, modalities=list(cfg["modalities"]), bbox=bbox,
-                label_counts=None if seg is None else np.bincount(seg.ravel(), minlength=5).tolist(),
+                label_counts=None if seg is None else np.bincount(seg.ravel(), minlength=5).tolist(), air_labels=air, air_summary=summ,
                 norm_stats=norm_stats(img, mask, cfg["norm"]["percentiles"]), cfg_hash=cfg_hash(cfg))
     return dict(image=torch.from_numpy(np.ascontiguousarray(img, np.float16)),
                 label=None if seg is None else torch.from_numpy(seg),
@@ -194,12 +204,16 @@ def grad_mag(x, sigma=1.0):
         return sq.sqrt()  # ponytail: sqrt'(0) = inf, fine because x is data (no backward); add an eps if the input ever needs grad
 
 
-def to_native(arr, meta):
+def to_native(arr, meta, restore_air=False):
     """Cache-space (bbox-shaped) array -> native grid (orig_shape, native order). Pastes the whole crop into zeros
-    and inverts the orientation; the mask is not applied, so no predicted voxel inside the bbox is dropped."""
+    and inverts the orientation; the mask is not applied, so no predicted voxel inside the bbox is dropped.
+    `restore_air=True` (cache label -> raw seg) writes the cleared air labels back first; predictions keep the default."""
     ax = meta["native_axcodes"]
     full = np.zeros(_reorient(np.empty(meta["orig_shape"], bool), ax, LAYOUT).shape, arr.dtype)
     full[tuple(slice(*b) for b in meta["bbox"])] = arr
+    if restore_air:
+        a = meta.get("air_labels", np.empty((0, 4), np.int16))  # cache files from before the key: nothing was cleared
+        full[tuple(a[:, :3].T)] = a[:, 3]
     return _reorient(full, LAYOUT, ax)
 
 
@@ -228,7 +242,7 @@ def load_case(base_path, clahe_path=None):
 
 # ---------------------------------------------------------------- build CLI
 COLS = ["case_id", "split", "status", "crop_shape", "bbox", "mask_frac", *(f"max_{m}" for m in MODS),
-        *(f"bgzero_{m}" for m in MODS), "label_counts", "seg_dtype", "roundtrip_ok", "src_md5", "out_md5", "out_md5_clahe",
+        *(f"bgzero_{m}" for m in MODS), "label_counts", "label_air_dropped", "air_labels_summary", "seg_dtype", "roundtrip_ok", "src_md5", "out_md5", "out_md5_clahe",
         "version", "cfg_hash", "lib_versions", "git_hash", "sec_base", "sec_clahe", "peak_rss_mb"]
 
 
@@ -284,6 +298,7 @@ def run_case(case_dir, split, cfg, out, clahe, stamp, force=False):
         row.update(crop_shape=json.dumps(list(mask.shape)), bbox=json.dumps(meta["bbox"]), mask_frac=round(float(mask.mean()), 4),
                    **{f"max_{m}": float(x.max()) for m, x in zip(meta["modalities"], raw64)},
                    **{f"bgzero_{m}": round(float(z), 4) for m, z in zip(meta["modalities"], zero)},
+                   label_air_dropped=len(meta["air_labels"]), air_labels_summary=meta["air_summary"],
                    src_md5=json.dumps(meta["src_md5"]), version=meta["version"], cfg_hash=meta["cfg_hash"])
         if case["label"] is None:  # validation case
             row.update(label_counts="", seg_dtype="", roundtrip_ok="")
@@ -291,11 +306,11 @@ def run_case(case_dir, split, cfg, out, clahe, stamp, force=False):
             px = nib.load(case_dir / f"{cid}-seg.nii.gz")
             disk = np.asarray(px.dataobj)
             lab = case["label"].numpy()
-            want, got = (np.bincount(a.ravel().astype(np.int64), minlength=5) for a in (disk, lab))
-            if not np.array_equal(want[1:], got[1:]):  # classes 1-4; class 0 differs by the cropped-away air, by design
-                raise ValueError(f"label counts (classes 1-4) raw {want[1:].tolist()} != cache {got[1:].tolist()}")
-            if not np.array_equal(to_native(lab, meta), disk):
-                raise ValueError("roundtrip: to_native(cache label) != raw seg")
+            want, got, air = (np.bincount(a.ravel().astype(np.int64), minlength=5) for a in (disk, lab, meta["air_labels"][:, 3]))
+            if not np.array_equal(want[1:], got[1:] + air[1:]):  # classes 1-4; class 0 differs by the cropped-away air, by design
+                raise ValueError(f"label counts (classes 1-4) raw {want[1:].tolist()} != cache {got[1:].tolist()} + air {air[1:].tolist()}")
+            if not np.array_equal(to_native(lab, meta, restore_air=True), disk):
+                raise ValueError("roundtrip: to_native(cache label, restore_air) != raw seg")
             row.update(label_counts=json.dumps(got.tolist()), seg_dtype=px.get_data_dtype().name, roundtrip_ok=True)
         row["out_md5"] = _save_atomic(case, bp) if need_b else _md5(bp)
         row["sec_base"] = round(time.perf_counter() - t0, 2)
@@ -369,6 +384,7 @@ def _build(a, cfg, cases, out):
                 _log(out, f"{cid} {r['status']}\n{tb}")
             else:
                 _log(out, f"{cid} " + (f"{r['status']} base {r['sec_base']}s clahe {r.get('sec_clahe', '-')}s rss {r['peak_rss_mb']}MB"
+                                       + (f" air {r['label_air_dropped']}" if r["label_air_dropped"] else "")
                                        if "status" in r else "skipped (fresh)"))
             # a built or failed row replaces the old one; a skipped row (no status) only refreshes it
             rows[cid] = r if "status" in r else {"status": "skipped", **rows.get(cid, {}), **r}

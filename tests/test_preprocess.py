@@ -152,15 +152,44 @@ def test_noisy_background_mask_is_head(tmp_path):
     assert np.array_equal(c["mask"].numpy(), m[sl]) and m[sl].sum() == m.sum()
 
 
+NEAR = (3, 22, 18)  # native LPS voxel 1 voxel outside the head mask: could be real tumour the mask truncated
+AIR = (slice(0, 6), slice(6, 8), slice(6, 8))  # LPS bbox corner, >= 2 voxels from the mask; straddles the crop edge (i < 4 is outside it)
+
+
 def test_label_outside_mask_raises(tmp_path):
-    d, _ = make_case(tmp_path, edit=((0, 0, 0), 1))  # tumour label in the air
+    d, _ = make_case(tmp_path, edit=(NEAR, 1))  # tumour label touching the mask
+    img, seg, _ = pp.load_raw(d)
+    m = pp.head_mask(img, CFG["head_mask"]["dilate"])
+    assert ndi.distance_transform_edt(~m)[(seg > 0) & ~m].tolist() == [1.0]  # fixture: distance 1
     with pytest.raises(ValueError, match="outside"):
         pp.build_case(d, CFG)
+
+
+@pytest.mark.parametrize("axcodes", [LPS, ("P", "S", "R")])
+def test_air_labels_cleared_and_restorable(tmp_path, axcodes):
+    d, seg, c = _build(tmp_path, axcodes=axcodes, edit=(AIR, 2))  # t2w air is nonzero noise: signal does not matter, distance does
+    m, lab = c["meta"], c["label"].numpy()
+    blob = np.zeros(SHAPE, np.uint8)
+    blob[AIR] = 2
+    ras = np.asarray(nib.as_closest_canonical(nib.Nifti1Image(blob, _lps_affine())).dataobj)  # independent oracle
+    want = np.c_[np.argwhere(ras), ras[ras > 0]]
+    assert len(want) == 24 and m["air_labels"].dtype == np.int16 and np.array_equal(m["air_labels"], want)
+    lo, hi = np.array(m["bbox"]).T
+    inside = ((want[:, :3] >= lo) & (want[:, :3] < hi)).all(1)
+    assert inside.any() and not inside.all()  # fixture: some air labels inside the crop, some beyond it
+    assert not lab[tuple((want[inside, :3] - lo).T)].any()  # cleared in the cache label
+    assert m["label_counts"] == np.bincount(lab.ravel(), minlength=5).tolist()  # counts of the cleared label
+    assert m["label_counts"][2] == np.bincount(seg.ravel(), minlength=5)[2] - 24
+    plain, back = pp.to_native(lab, m), pp.to_native(lab, m, restore_air=True)
+    assert np.array_equal(back, seg)  # exact, also for the voxels beyond the crop
+    assert (back != plain).sum() == 24 and (seg[back != plain] == 2).all()  # default keeps the cleared label
+    assert np.array_equal(pp.to_native(lab, {k: v for k, v in m.items() if k != "air_labels"}, restore_air=True), plain)  # old cache file
 
 
 def test_val_case_without_seg(tmp_path):
     d, seg, c = _build(tmp_path, with_seg=False)
     assert seg is None and c["label"] is None and c["meta"]["label_counts"] is None
+    assert c["meta"]["air_labels"].shape == (0, 4) and c["meta"]["air_labels"].dtype == np.int16
     full = pp.to_native(np.zeros(tuple(hi - lo for lo, hi in c["meta"]["bbox"]), np.uint8), c["meta"])
     assert full.shape == c["meta"]["orig_shape"] == SHAPE and not full.any()
 
@@ -185,6 +214,7 @@ def test_meta_contents(tmp_path):
     assert list(m["modalities"]) == MODS and tuple(m["spacing"]) == (1.0, 1.0, 1.0)
     assert m["label_counts"][1:] == np.bincount(seg.ravel(), minlength=5)[1:].tolist()  # labels all inside the bbox
     assert sum(m["label_counts"]) == c["label"].numel()  # counts describe the stored (cropped) label
+    assert m["air_labels"].shape == (0, 4) and m["air_summary"] == ""
     assert set(m["src_md5"]) == set(MODS) | {"seg"}
     assert m["src_md5"]["t1c"] == hashlib.md5((d / f"{CID}-t1c.nii.gz").read_bytes()).hexdigest()
     assert m["cfg_hash"] == pp.cfg_hash(CFG)
@@ -433,6 +463,7 @@ def test_run_case_builds_row_and_files(tmp_path, axcodes):
     lc, want = json.loads(r["label_counts"]), np.bincount(seg.ravel().astype(np.int64), minlength=5)
     assert lc[1:] == want[1:].tolist() and lc[0] < want[0]  # classes 1-4 identical; class 0 loses the cropped-away air
     assert r["seg_dtype"] == "uint16" and r["split"] == "train" and r["version"] == CFG["version"]
+    assert r["label_air_dropped"] == 0 and r["air_labels_summary"] == ""
     assert r["out_md5"] == hashlib.md5(base.read_bytes()).hexdigest() and r["out_md5_clahe"] == hashlib.md5(side.read_bytes()).hexdigest()
     assert r["cfg_hash"] == pp.cfg_hash(CFG) and r["peak_rss_mb"] > 0 and r["sec_base"] > 0 and r["sec_clahe"] > 0
     assert json.loads(r["crop_shape"]) == [hi - lo for lo, hi in json.loads(r["bbox"])] and 0 < r["mask_frac"] <= 1
@@ -471,14 +502,45 @@ def test_run_case_val_case_without_seg(tmp_path):
     r = pp.run_case(d, "val", CFG, out, True, {})
     assert r["status"] == "ok" and r["split"] == "val"
     assert (r["label_counts"], r["roundtrip_ok"], r["seg_dtype"]) == ("", "", "")
+    assert r["label_air_dropped"] == 0 and r["air_labels_summary"] == ""
 
 
 def test_run_case_failure_is_a_row_and_writes_nothing(tmp_path):
     raw, out = _raw(tmp_path)
-    d, _ = make_case(raw, edit=((0, 0, 0), 1))  # tumour label in the air
+    d, _ = make_case(raw, edit=(NEAR, 1))  # tumour label in the air
     r = pp.run_case(d, "train", CFG, out, True, {})
     assert r["status"].startswith("failed:") and "outside" in r["status"] and "Traceback" in r["tb"]
     assert not list(out.rglob("*.pt*"))
+
+
+def test_manifest_label_air_dropped_column(tmp_path):
+    raw, out = _raw(tmp_path)
+    d, seg = make_case(raw, edit=(AIR, 2))
+    r = pp.run_case(d, "train", CFG, out, False, {})
+    assert r["status"] == "ok" and r["roundtrip_ok"] is True and r["label_air_dropped"] == 24
+    img, _, _ = pp.load_raw(d)
+    x, y, z = np.meshgrid(range(34, 40), range(36, 38), range(6, 8), indexing="ij")  # AIR in RAS (x, y flip)
+    sel = np.zeros(SHAPE, bool)
+    sel[x, y, z] = True
+    dmin = ndi.distance_transform_edt(~pp.head_mask(img, CFG["head_mask"]["dilate"]))[sel].min()
+    assert dmin >= 2
+    assert r["air_labels_summary"] == f"label2:24 ras_min[34,36,6] ras_max[39,37,7] dmin={dmin:.1f} maxsig={img[:, sel].max():.1f}"
+    lc = json.loads(r["label_counts"])  # raw counts = cache counts + air
+    assert lc[2] + 24 == np.bincount(seg.ravel().astype(np.int64), minlength=5)[2]
+    assert r["roundtrip_ok"] is True and "tb" not in r
+
+
+def test_main_logs_air_count_and_clean_case_has_no_air(tmp_path):
+    raw, out = _raw(tmp_path)
+    ids = [f"BraTS-PED-0000{i}-000" for i in (1, 2)]
+    make_case(raw, cid=ids[0], edit=(AIR, 2))
+    make_case(raw, cid=ids[1])
+    assert pp.main(["--config", _cfg_file(tmp_path, raw, out), "--split", "train", "--workers", "1", "--no-clahe"]) == 0
+    rows = _rows(out)
+    assert [rows[i]["label_air_dropped"] for i in ids] == ["24", "0"] and rows[ids[1]]["air_labels_summary"] == ""
+    assert rows[ids[0]]["roundtrip_ok"] == "True" and rows[ids[0]]["air_labels_summary"].startswith("label2:24 ")
+    lines = {i: next(l for l in (out / "build.log").read_text().splitlines() if i in l) for i in ids}
+    assert lines[ids[0]].endswith("MB air 24") and " air" not in lines[ids[1]]
 
 
 def test_label_count_mismatch_is_a_failure(tmp_path, monkeypatch):
@@ -511,7 +573,7 @@ def test_main_isolates_failures_merges_manifest_and_rerun_skips(tmp_path):
     raw, out = _raw(tmp_path)
     ids = [f"BraTS-PED-0000{i}-000" for i in (1, 2, 3)]
     make_case(raw, cid=ids[0])
-    make_case(raw, cid=ids[1], edit=((0, 0, 0), 1))  # fails
+    make_case(raw, cid=ids[1], edit=(NEAR, 1))  # fails
     make_case(raw, cid=ids[2])
     (raw / "notacase").mkdir()
     cf = _cfg_file(tmp_path, raw, out)
