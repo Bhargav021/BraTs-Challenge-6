@@ -24,11 +24,16 @@ local:
   # ~/gdrive is an rclone FUSE mount of the Drive account above (found 2026-12-13).
   # Reads are slow-ish (network-backed) but work for CPU evaluation (/evaluate-run).
   # If the mount is absent on a machine, set these back to null.
-  data_root: "/home/bhargav/gdrive/InputScans_Final"
+  data_root: "/home/bhargav/gdrive/InputScans_Final"   # legacy cache A (frozen; reproduces v18 only)
+  cache_v2_base: "/home/bhargav/BraTS2025/cache_v2/base"    # ADR-001: RAS raw f16 + mask + meta
+  cache_v2_clahe: "/home/bhargav/BraTS2025/cache_v2/clahe"  # ADR-001: CLAHE sidecar (t2f, t1c)
   drive_runs: "/home/bhargav/gdrive/brats_runs"
   experiments: "./experiments"
 
 colab:
+  # Stage cache_v2 to VM disk before training (cp from Drive); Drive FUSE reads are slow.
+  cache_v2_base: "/content/drive/MyDrive/cache_v2/base"
+  cache_v2_clahe: "/content/drive/MyDrive/cache_v2/clahe"
   data_root: "/content/drive/MyDrive/InputScans_Final"
   drive_runs: "/content/drive/MyDrive/brats_runs"
   experiments: "/content/brats/experiments"
