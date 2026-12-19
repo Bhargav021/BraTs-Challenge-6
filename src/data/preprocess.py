@@ -95,10 +95,19 @@ def normalize(x, stats, mask):
     return z if is_t else z.numpy()
 
 
-def cfg_hash(cfg):
-    """sha1 of the sorted-key yaml dump of cfg without `paths` (moving the roots must not invalidate a cache)."""
-    d = {k: v for k, v in cfg.items() if k != "paths"}
+def _sha1(d):
     return hashlib.sha1(yaml.safe_dump(d, sort_keys=True).encode()).hexdigest()
+
+
+def cfg_hash(cfg):
+    """Base-cache hash: sorted-key yaml dump of cfg without `paths` (moving the roots must not invalidate a cache)
+    and without `clahe` (tuning the opt-in CLAHE arm must not force a full base rebuild)."""
+    return _sha1({k: v for k, v in cfg.items() if k not in ("paths", "clahe")})
+
+
+def clahe_cfg_hash(cfg):
+    """Sidecar hash = sha1(clahe section + base cfg_hash): changes with CLAHE params or with the base it was built on."""
+    return _sha1({"clahe": cfg["clahe"], "base": cfg_hash(cfg)})
 
 
 def build_case(case_dir, cfg):

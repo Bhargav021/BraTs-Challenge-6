@@ -202,9 +202,20 @@ def test_build_norm_stats_from_f64_raw_inside_mask(tmp_path):
     assert any(not np.allclose(got[k], pp.norm_stats(img[sl], np.ones_like(c["mask"].numpy()))[k]) for k in want)
 
 
-def test_cfg_hash_ignores_paths_only():
-    assert pp.cfg_hash(CFG) == pp.cfg_hash({**CFG, "paths": {"out_root": "/elsewhere"}})
-    assert pp.cfg_hash(CFG) != pp.cfg_hash({**CFG, "head_mask": {"dilate": 3}})
+def test_cfg_hash_ignores_paths_and_clahe_only():
+    h = pp.cfg_hash(CFG)
+    assert h == pp.cfg_hash({**CFG, "paths": {"out_root": "/elsewhere"}})
+    assert h == pp.cfg_hash({**CFG, "clahe": {**CFG["clahe"], "clip_limit": 0.02}})  # no base rebuild for CLAHE
+    assert h != pp.cfg_hash({**CFG, "head_mask": {"dilate": 3}})
+    assert h != pp.cfg_hash({**CFG, "norm": {"percentiles": [1, 99]}})
+
+
+def test_clahe_cfg_hash_tracks_clahe_and_base():
+    h = pp.clahe_cfg_hash(CFG)
+    assert h != pp.cfg_hash(CFG)
+    assert h == pp.clahe_cfg_hash({**CFG, "paths": {"out_root": "/elsewhere"}})
+    assert h != pp.clahe_cfg_hash({**CFG, "clahe": {**CFG["clahe"], "clip_limit": 0.02}})
+    assert h != pp.clahe_cfg_hash({**CFG, "head_mask": {"dilate": 3}})  # a new base invalidates its sidecars
 
 
 # ---------------------------------------------------------------- z-score

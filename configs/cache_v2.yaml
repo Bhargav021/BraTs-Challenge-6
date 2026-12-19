@@ -1,11 +1,17 @@
-# Cache v2 build parameters (ADR-001). cfg_hash = sha1 of this file's dict minus `paths`,
-# so moving the roots never invalidates a built cache; any other change does.
+# Cache v2 build parameters (ADR-001). cfg_hash (base cache) = sha1 of this file's dict minus `paths` and
+# `clahe`: moving the roots or tuning CLAHE never invalidates a built base cache; any other change does.
+# The CLAHE sidecar hash is clahe_cfg_hash = sha1(clahe section + base cfg_hash).
 version: "v2.0"
 modalities: [t1c, t1n, t2f, t2w]   # channel order (same as v18)
 head_mask:
   dilate: 2                        # voxels, after fill_holes
 norm:
   percentiles: [0.5, 99.5]         # clip range for the per-case z-score (inside head mask)
+clahe:                             # Task 2 sidecar (opt-in ablation arm); not part of the base hash
+  mods: [t2f, t1c]
+  kernel_size: null                # null -> skimage default, 1/8 of each dimension
+  clip_limit: 0.01
+  nbins: 256
 paths:
   train_root: "/home/bhargav/gdrive/BraTS Challenge 2025 - Task 6/BraTS2024-PED-Challenge-TrainingData/BraTS-PEDs2024_Training"
   val_root: "/home/bhargav/gdrive/BraTS Challenge 2025 - Task 6/BraTS2024-PED-Challenge-ValidationData/BraTS_Validation_Data_backup"
