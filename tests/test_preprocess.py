@@ -300,6 +300,83 @@ def test_load_case_sidecar_mismatch_raises(tmp_path, over, msg):
         pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")
 
 
+# ---------------------------------------------------------------- CLAHE sidecar
+def test_clahe_shape_range_bbox(tmp_path):
+    c = _build(tmp_path)[2]
+    s = pp.clahe_channels(c, CFG)
+    y, m = s["clahe"], c["mask"]
+    assert y.dtype == torch.float16 and tuple(y.shape) == (2, *c["image"].shape[1:])
+    yf = y.float()
+    assert yf.min() >= 0 and yf.max() <= 1 and yf[:, m].std() > 0.05  # in [0,1] and not flat
+    assert not y[:, ~m].any()  # zero outside the mask
+    assert s["bbox"] == c["meta"]["bbox"] and s["version"] == c["meta"]["version"]
+    assert s["mods"] == CFG["clahe"]["mods"] == ["t2f", "t1c"] and s["params"] == CFG["clahe"]
+    assert s["cfg_hash"] == pp.clahe_cfg_hash(CFG)
+    want = pp.norm_stats(y.numpy().astype(np.float64), m.numpy(), CFG["norm"]["percentiles"])  # f16 vs f64 CLAHE: ~1e-3
+    assert all(s["stats"][k].dtype == np.float64 and np.allclose(s["stats"][k], want[k], atol=2e-3) for k in want)
+
+
+def test_clahe_output_is_re_masked(tmp_path, monkeypatch):
+    c = _build(tmp_path)[2]
+    monkeypatch.setattr(pp, "equalize_adapthist", lambda x, **kw: np.ones_like(x))  # CLAHE that lifts the background
+    y = pp.clahe_channels(c, CFG)["clahe"]
+    assert y[:, c["mask"]].eq(1).all() and not y[:, ~c["mask"]].any()
+
+
+def test_clahe_ignores_voxels_outside_mask(tmp_path):
+    c = _build(tmp_path)[2]
+    a = pp.clahe_channels(c, CFG)["clahe"]
+    c["image"][:, ~c["mask"]] = 3000  # bright air above hi: must not reach the tile histograms
+    assert torch.equal(a, pp.clahe_channels(c, CFG)["clahe"])
+
+
+def test_clahe_channel_order_follows_cfg(tmp_path):
+    c = _build(tmp_path)[2]
+    rev = {**CFG, "clahe": {**CFG["clahe"], "mods": ["t1c", "t2f"]}}
+    a, b = pp.clahe_channels(c, CFG), pp.clahe_channels(c, rev)
+    assert torch.equal(a["clahe"][0], b["clahe"][1]) and torch.equal(a["clahe"][1], b["clahe"][0])
+    assert not torch.equal(a["clahe"][0], a["clahe"][1])  # the two modalities really differ
+
+
+def test_clahe_sidecar_loads_and_shifted_bbox_raises(tmp_path):
+    c = _write_base(tmp_path)
+    s = pp.clahe_channels(c, CFG)
+    torch.save(s, tmp_path / "clahe.pt")
+    r = pp.load_case(tmp_path / "base.pt", tmp_path / "clahe.pt")  # real sidecar format satisfies load_case
+    assert r["image"].shape[0] == 6 and torch.equal(r["image"][4:], s["clahe"]) and r["stats"]["lo"].shape == (6,)
+    torch.save({**s, "bbox": tuple((lo + 1, hi + 1) for lo, hi in s["bbox"])}, tmp_path / "shifted.pt")
+    with pytest.raises(ValueError, match="bbox"):
+        pp.load_case(tmp_path / "base.pt", tmp_path / "shifted.pt")
+
+
+# ---------------------------------------------------------------- grad_mag
+@pytest.mark.parametrize("sigma", [1.0, 2.0])
+def test_grad_mag_linear_ramp(sigma):
+    s, r = 0.7, int(np.ceil(3 * sigma))
+    x = torch.zeros(2, 2, 24, 26, 28)
+    x[:, 0] = s * torch.arange(24.).view(1, 24, 1, 1)  # slope s along D
+    x[:, 1] = 2 * s * torch.arange(26.).view(1, 1, 26, 1)  # slope 2s along H: channels stay independent
+    g = pp.grad_mag(x, sigma)
+    assert g.shape == x.shape and torch.isfinite(g).all()
+    inner = (slice(None), slice(r, -r), slice(r, -r), slice(r, -r))
+    assert torch.allclose(g[:, 0][inner], torch.tensor(s), atol=1e-5)
+    assert torch.allclose(g[:, 1][inner], torch.tensor(2 * s), atol=1e-5)
+    assert (g[:, 0] <= s + 1e-5).all() and (g[:, 0] > 0).all()  # replicate padding flattens the ramp at the border
+
+
+def test_grad_mag_constant_is_zero():
+    g = pp.grad_mag(torch.full((1, 3, 12, 14, 16), 5.0))
+    assert torch.isfinite(g).all() and g.abs().max() < 1e-6  # replicate padding: no fake edge at the border
+
+
+def test_grad_mag_is_float32_even_for_f16_input_and_under_autocast():
+    x = (torch.rand(1, 2, 12, 12, 12) * 10).half()
+    assert pp.grad_mag(x).dtype == torch.float32
+    with torch.autocast("cpu", dtype=torch.bfloat16):  # conv3d would drop to bf16 here without the guard
+        g = pp.grad_mag(x)
+    assert g.dtype == torch.float32 and torch.allclose(g, pp.grad_mag(x.float()))
+
+
 # ---------------------------------------------------------------- real case (needs the Drive mount)
 REAL = Path(CFG["paths"]["train_root"]) / "BraTS-PED-00008-000"
 

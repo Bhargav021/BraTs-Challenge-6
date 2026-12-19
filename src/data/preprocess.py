@@ -1,13 +1,16 @@
 """Cache v2 build + native inverse (ADR-001). Raw BraTS NIfTI -> RAS float16 cache; to_native maps back."""
 import hashlib
+import math
 from pathlib import Path
 
 import nibabel as nib
 import numpy as np
 import torch
+import torch.nn.functional as F
 import yaml
 from nibabel import orientations as ori
 from scipy import ndimage as ndi
+from skimage.exposure import equalize_adapthist
 from skimage.filters import threshold_otsu
 
 LAYOUT = "RAS"
@@ -128,6 +131,51 @@ def build_case(case_dir, cfg):
     return dict(image=torch.from_numpy(np.ascontiguousarray(img, np.float16)),
                 label=None if seg is None else torch.from_numpy(seg),
                 mask=torch.from_numpy(np.ascontiguousarray(mask)), meta=meta)
+
+
+def clahe_channels(case, cfg):
+    """Case from build_case -> CLAHE sidecar dict (load_case format). Per cfg['clahe']['mods']: raw channel clipped to its
+    [lo, hi] (the case's p0.5/p99.5) and rescaled to [0,1] (CLAHE's input domain, not the net input), zeroed outside the
+    mask, 3D equalize_adapthist, zeroed outside again. Stats come from the float64 output; storage is float16 [0,1]."""
+    c, meta, m = cfg["clahe"], case["meta"], case["mask"].numpy()
+    out = []
+    for mod in c["mods"]:
+        i, st = meta["modalities"].index(mod), meta["norm_stats"]
+        lo, hi = st["lo"][i], st["hi"][i]
+        x = (np.clip(case["image"][i].numpy().astype(np.float64), lo, hi) - lo) / (hi - lo) * m
+        out.append(equalize_adapthist(x, kernel_size=c["kernel_size"], clip_limit=c["clip_limit"], nbins=c["nbins"]) * m)
+    y = np.stack(out)
+    return dict(clahe=torch.from_numpy(y.astype(np.float16)), mods=list(c["mods"]), params=dict(c), bbox=meta["bbox"],
+                version=meta["version"], stats=norm_stats(y, m, cfg["norm"]["percentiles"]), cfg_hash=clahe_cfg_hash(cfg))
+
+
+def grad_mag(x, sigma=1.0):
+    """(B,C,D,H,W) -> float32 gradient magnitude of the Gaussian-smoothed volume, same shape. Separable conv3d
+    (Gaussian-derivative along one axis, Gaussian along the other two), radius ceil(3 sigma), replicate padding, depthwise.
+    Always float32 with autocast off: runs on the GPU per patch/window, inside the model wrapper (ADR decisions 8, 14)."""
+    r = math.ceil(3 * sigma)
+    with torch.autocast(device_type=x.device.type, enabled=False):
+        x = x.float()
+        t = torch.arange(-r, r + 1, dtype=torch.float32, device=x.device)
+        g = torch.exp(-t ** 2 / (2 * sigma ** 2))
+        g = g / g.sum()
+        d = t * g
+        d = d / (t * d).sum()  # unit response to a ramp, also after the radius truncation
+
+        def conv(v, k, ax):
+            sh = [1, 1, 1, 1, 1]
+            sh[2 + ax] = -1
+            pad = [0] * 6
+            pad[2 * (2 - ax):2 * (2 - ax) + 2] = [r, r]  # F.pad lists the last axis first
+            return F.conv3d(F.pad(v, pad, mode="replicate"), k.view(sh).repeat(v.shape[1], 1, 1, 1, 1), groups=v.shape[1])
+
+        sq = 0
+        for a in range(3):
+            y = x
+            for b in range(3):
+                y = conv(y, d if a == b else g, b)
+            sq = sq + y ** 2
+        return sq.sqrt()  # ponytail: sqrt'(0) = inf, fine because x is data (no backward); add an eps if the input ever needs grad
 
 
 def to_native(arr, meta):
