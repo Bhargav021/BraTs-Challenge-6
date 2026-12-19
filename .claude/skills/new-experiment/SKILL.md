@@ -12,6 +12,12 @@ argument-hint: <short-name> "<hypothesis>"
 3. Change **one thing**. If I asked for several changes at once, say so and ask which
    single variable to isolate, or propose a short ordered sequence of runs instead.
    Do not silently bundle changes; it destroys the ablation.
+   - Cache v2 configs (ADR-001) set three data fields. Each is one variable:
+     - `cache_version`: `"v2.0"`. Legacy cache A is for reproducing v18 only.
+     - `grad_channels`: `[]` or `[t2f, t1c]`. The model stem computes them on the GPU.
+     - `clahe_mods`: `[]` or `[t1c]`. Refuse `t2f`: A2 is dismissed, because CLAHE hurt ED.
+   - `IN_CHANNELS = 4 + len(grad_channels) + len(clahe_mods)` is derived. Never write it in the config.
+   - Run order: A0 (`[]`, `[]`) → A1 (`[t2f, t1c]`, `[]`) → A3 (`[t2f, t1c]`, `[t1c]`; optional, last).
 4. Create `experiments/<run_id>/` containing `hypothesis.md`:
    - **Hypothesis:** what I expect to improve and by roughly how much
    - **Changed from baseline:** exactly one line describing the delta

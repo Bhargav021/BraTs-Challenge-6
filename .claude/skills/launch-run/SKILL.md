@@ -25,6 +25,11 @@ Delegate to the `colab-runner` subagent. It must:
    - `colab new -s <run_id> --gpu <gpu>`, confirm the GPU attached via `colab status`.
    - `colab upload -s <run_id> <script.py> /content/<script.py>`.
    - `colab install -s <run_id> -r requirements.txt` if needed.
+   - Cache v2 data (ADR-001): upload `src/data/preprocess.py` and `configs/splits.json` with the
+     script. After the Drive mount, stage `/content/drive/MyDrive/cache_v2/{base,clahe}` to VM disk
+     (23 GB whole; about 13 GB base and 18 GB with CLAHE for the 259 split cases, an estimate).
+     Paths come from `configs/paths.yaml` (`colab.cache_v2_base`, `colab.cache_v2_clahe`). Do not
+     point a new run at `colab.data_root` (cache A, legacy).
    - Mount Drive via a short `colab exec` snippet. **This needs one human click per
      session** — if a `drive_auth_needed` URL comes back, relay it to me verbatim and
      wait; do not attempt to click it or work around it.

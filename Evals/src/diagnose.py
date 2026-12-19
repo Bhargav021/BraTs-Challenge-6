@@ -352,7 +352,7 @@ def s06_label_noise(c: dict) -> list:
         tot = v["n_gt_lesions"] + v["n_gt_tiny"]
         if tot and v["n_gt_tiny"] / tot > 0.3:
             out.append(F(f"S06:{r}", "DATA", "med", f"{r} ground truth has many tiny components",
-                         [f"{v['n_gt_tiny']}/{tot} {r} GT components <= 50 mm3"], ["PreprocessingScans.py"],
+                         [f"{v['n_gt_tiny']}/{tot} {r} GT components <= 50 mm3"], ["src/data/preprocess.py", "legacy/preprocessing/PreprocessingScans.py"],
                          "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."))
     return out
 

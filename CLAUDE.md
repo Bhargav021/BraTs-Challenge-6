@@ -26,20 +26,31 @@ Target layout (not yet built — see "Current state" below):
 - `src/infer.py` — sliding-window inference + post-processing
 - `configs/*.yaml` — one file per experiment; never hardcode hyperparameters in code
 - `experiments/<run_id>/` — config snapshot, logs, metrics.jsonl, checkpoints pointer
-- `docs/` — PROGRESS.md, DECISIONS.md, OPEN-QUESTIONS.md, literature/
+- `docs/` — PROGRESS.md, DECISIONS.md, OPEN-QUESTIONS.md, MODEL-REFERENCE.md, ADR-001, literature/. The docs now live in the
+  vault, `/home/bhargav/BraTS2025/BraTS/docs/`. The repo's own `docs/` is deleted; do not restore it.
+- `legacy/preprocessing/` — retired preprocessing code, provenance only
 - `scripts/` — Colab bridge and log tailing utilities
 
-### Current state (2026-08-22)
-The repo is still three flat, overlapping scripts/notebooks, not yet the `src/` layout
-above: `3DdensTransModel.py`, `PreprocessingScans.py`, `nyul_standardization.py`, plus
-notebooks (`BraTS_OPtimizations.ipynb`, `DenseTrans_Training_Script_BraTS-PED.ipynb`,
-`ScansVisualization.ipynb`). They have different channel counts and preprocessing
-choices baked in. Do not restructure into `src/` until that's been explicitly decided
-(see SETUP.md §"Day 1" and `docs/OPEN-QUESTIONS.md`) — explain the tradeoff first.
-Separately, Google Drive already holds real run artifacts from prior work outside this
-repo (`best_brats_v15.pt`, `best_brats_v16.pt`, `prob_maps_v16/`) — that history predates
-`experiments/` and isn't reconstructable from git alone; ask before assuming what a given
-checkpoint version represents.
+### Current state (2026-12-19)
+- **Data path: built (cache v2, ADR-001).** `src/data/preprocess.py` builds the cache and holds
+  `load_case`, `normalize`, `grad_mag`, `to_native` and `write_nifti`. `src/data/proxy.py` is the
+  CLAHE proxy. The cache is verified (352/352 cases ok, 261/261 exact round trips to the raw seg).
+  It lives in `/home/bhargav/BraTS2025/cache_v2/` and on Drive in `MyDrive/cache_v2/` (23 GB).
+  Every new run reads cache v2. The legacy caches A, B and C never mix with it.
+- **Trainer (user decision, 2026-12-19):** cache v2 support goes into `codebase/Bratsv18.py`, edited in
+  place. The old code stays on GitHub. There is no `src/train.py` and no Bratsv19. Plan:
+  `/home/bhargav/BraTS2025/BraTS/docs/superpowers/plans/2026-12-19-bratsv18-cache-v2-training.md`.
+  The `src/train.py` target above is not built, and rule 3 below names it.
+- **Legacy preprocessing is retired.** `PreprocessingScans.py`, `nyul_standardization.py`,
+  `Preprocessing-Scans.ipynb` and `BraTS_OPtimizations.ipynb` moved to `legacy/preprocessing/`.
+  Its README maps each file to the cache it wrote. They are provenance only, and nothing imports them.
+- **Still flat at the repo root:** `3DdensTransModel.py`, `ScansVisualization.ipynb` and the DenseTrans
+  notebooks. Do not restructure the rest into `src/` until that is explicitly decided
+  (see SETUP.md §"Day 1" and `OPEN-QUESTIONS.md`) — explain the tradeoff first.
+- Google Drive also holds real run artifacts from prior work outside this repo
+  (`best_brats_v15.pt`, `best_brats_v16.pt`, `prob_maps_v16/`). That history predates
+  `experiments/` and isn't reconstructable from git alone; ask before assuming what a given
+  checkpoint version represents.
 
 ## Non-negotiable rules
 1. **No skull-stripping** anywhere in the training or inference pipeline.

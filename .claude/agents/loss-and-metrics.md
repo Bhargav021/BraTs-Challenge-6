@@ -25,6 +25,15 @@ Metric requirements:
 - Write unit tests with hand-constructed volumes: perfect match, complete miss, one of
   two lesions found, one-voxel shift. Run them and paste the output.
 
+Spacing and geometry (cache v2, ADR-001):
+- Spacing comes from `meta["spacing"]` of each case. Never assume 1 mm.
+- The cache round trip proves native-space equivalence. `to_native(label, meta, restore_air=True)`
+  equals the raw seg in 261/261 cases. Flips and the bbox crop keep lesion connectivity, so
+  lesion-wise Dice and NSD in cache space equal the native scores.
+- Cache-space scoring uses the cleaned label (11 cases had stray air labels, 148 voxels in all).
+  Official scoring uses the raw GT. Case 00116 (val, 32 NET voxels in air) would count one
+  lesion the model cannot find. State this next to any val score that includes it.
+
 Loss guidance:
 - Start with Dice + cross-entropy (the nnU-Net default) as the baseline. Do not skip it
   because a paper claims something fancier wins.

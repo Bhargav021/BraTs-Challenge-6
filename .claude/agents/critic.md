@@ -21,13 +21,26 @@ Checklist, run every item and report pass/fail with the file and line as evidenc
    this is the number that turns into a leaderboard drop.
 4. **Label handling.** Are classes 1-4 mapped consistently everywhere? Does any
    `argmax`/one-hot path silently reindex? Is background 0 everywhere?
-5. **Geometry.** Do predictions round-trip to native spacing and shape?
+5. **Geometry.** Do predictions round-trip to native shape and affine through
+   `to_native` and `write_nifti` (the t1c affine, uint8)? Does scoring take spacing from `meta`?
 6. **Skull-stripping.** Does anything in the path assume stripped input?
 7. **Reproducibility.** Seeds set? Config snapshot present? Commit hash recorded?
 8. **Plausibility.** Compare against published BraTS-PEDs results (roughly 0.7-0.85
    lesion-wise Dice for strong methods on the easier regions, notably lower for ET on
    non-enhancing-dominant cases). A validation score far above that band is a bug
    hypothesis, not an achievement — say so plainly.
+9. **One cache version.** Train, val and inference read the same cache version. For cache v2
+   that is `meta["version"] == "v2.0"` and `meta["layout"] == "RAS"` in every file. Mixed
+   versions are CRITICAL.
+10. **No dataset-level statistics.** Every normalisation statistic comes from the case's own
+    `meta["norm_stats"]`. Any mean, std or percentile computed over several cases is CRITICAL.
+11. **Legacy caches never mix with v2.** Cache A (`InputScans_Final`), B (Kaggle `brats-dataset`) and
+    C (`processed_pt`) must not appear in a v2 run's train, val, inference or scoring path. Check
+    paths, run configs and Kaggle dataset names.
+12. **One z-score.** `normalize` runs once per patch or volume. `nnunet_normalization` or a second
+    z-score on v2 data is CRITICAL. Padding is done on raw values and the mask, not on z.
+13. **Air-label case 00116 (val).** Does any val score that includes it say whether it used the
+    cleaned cache label or the raw GT? Official scoring uses the raw GT.
 
 Output: a numbered findings list, each tagged CRITICAL / WARNING / OK, with evidence.
 End with one sentence: "I would / would not trust this number, because ___."

@@ -96,6 +96,18 @@ duration.
    actually started (PID, or a first log line), and that this is now a polling task —
    see channel 1's "Polling a run" below, driven by `/check-run`.
 
+### Data for cache v2 runs (ADR-001)
+Every new run reads cache v2. Spec: `/home/bhargav/BraTS2025/BraTS/docs/ADR-001-preprocessing-cache-v2.md`.
+- Roots (`configs/paths.yaml`, `colab` section): `/content/drive/MyDrive/cache_v2/base` and
+  `/content/drive/MyDrive/cache_v2/clahe`. Never point a v2 run at `InputScans_Final` (cache A).
+- Stage to VM disk after the Drive mount, with a `colab exec` `cp`. Drive FUSE reads are slow.
+  The whole cache is 23 GB. The 259 split cases need about 13 GB for the base and about 18 GB
+  with CLAHE (estimate). Check free disk on the VM before the copy.
+- Ship `src/data/preprocess.py` with the trainer. The trainer imports `load_case`, `normalize`
+  and `grad_mag` from it.
+- The trainer normalises once, through `normalize`. Do not add a second normalisation in a cell.
+- Trainer: `codebase/Bratsv18.py`, edited in place (user decision, 2026-12-19).
+
 ### Polling a run
 Primary source: a short `colab exec -s <run_id>` snippet that tails the VM-side log,
 e.g. `print(open('/content/train_<run_id>.log').read()[-4000:])`. This is the actual

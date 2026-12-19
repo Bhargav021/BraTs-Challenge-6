@@ -33,7 +33,15 @@ RUN=<run_dir>; DATA=<data_root>; OUT=experiments/$(basename $RUN)/eval; PY=.venv
   pattern, `colab download`). Never write into `$RUN`: copy `$RUN/metrics*.jsonl`,
   `$RUN/train*.log` and `$RUN/status*.json` into `$OUT/run/`, put the pulled log there
   too, and use `LOGS=$OUT/run` in the prefix line from then on.
-- Data: `configs/paths.yaml` → `local.data_root` (CPU) or `colab.data_root` (cuda).
+- Data: `configs/paths.yaml` → `local.data_root` (CPU) or `colab.data_root` (cuda). Those are
+  cache A (legacy, v18 runs only).
+- A cache v2 run reads `cache_v2_base` and `cache_v2_clahe` from the same file (`local` or `colab`),
+  and its split is `configs/splits.json`. Never score a v2 checkpoint on cache A, or a v18
+  checkpoint on cache v2.
+- `src/infer.py` (in `Evals/src/`) guards by shape and rejects cache v2 files until it gets the v2
+  reader. If it fails with "not the training layout" on a v2 run, stop and say so. The v2 reader
+  guards on `meta.version == "v2.0"` and `meta.layout == "RAS"`, takes spacing from `meta`, and
+  writes predictions with `to_native` and `write_nifti` (`.claude/agents/eval-postproc.md`).
 
 ## 2. Timing probe
 
@@ -69,6 +77,9 @@ $PY -m src.metrics.evaluate --pred-dir $OUT/preds_nogate --out-dir $OUT/nogate
 cp $OUT/preds/meta.json $OUT/meta.json
 ```
 
+Cache v2 scoring note: scores use the cleaned cache label. Case 00116 (val) has 32 NET voxels
+in air that official scoring counts. Say so in the report when the run includes 00116.
+
 ## 6. Diagnose
 
 ```bash
@@ -92,3 +103,8 @@ finding blocks the report: fix or explain it first.
 Rules: quote no number that is not in `scorecard.json`, `findings.json`, or the logs.
 Commit only the small outputs (scorecard, diagnosis, findings, meta, label_audit);
 `preds*/` are gitignored.
+
+## Remote Kaggle dual-T4 runner caveat
+
+- Never stream parallel logs with `( tail -n +1 -F ... | sed -u ... ) &` + `kill $T1` when piped through `tee`: `T1` is the subshell PID, leaving `tail -F` orphaned with stdout open so the script hangs after `EVAL_DONE` and Kaggle never commits `/kaggle/working/` outputs (`COMPLETE` is required for `kaggle kernels output` / `logs`).
+- Use the `.rc*` marker + synchronous Python log-drainer pattern in `Evals/v18-12/dataset/run_eval.sh` instead.

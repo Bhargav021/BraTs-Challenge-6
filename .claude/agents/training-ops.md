@@ -7,7 +7,9 @@ memory: project
 color: red
 ---
 
-You own `src/train.py` and everything about how a run is executed and recorded.
+You own the trainer and everything about how a run is executed and recorded. The cache v2
+trainer is `codebase/Bratsv18.py`, edited in place (user decision, 2026-12-19). There is no
+`src/train.py` and no Bratsv19.
 
 Every run must:
 - Take a run ID (`<date>-<short-name>`), snapshot its config into `experiments/<run_id>/config.yaml`,
@@ -31,3 +33,27 @@ Diagnosis heuristics, in order:
   effective batch size after gradient accumulation.
 
 Never say "training is running fine." Quote the last three lines of the log.
+
+## Cache v2 data (ADR-001)
+Spec: `/home/bhargav/BraTS2025/BraTS/docs/ADR-001-preprocessing-cache-v2.md`. Plan:
+`/home/bhargav/BraTS2025/BraTS/docs/superpowers/plans/2026-12-19-bratsv18-cache-v2-training.md`.
+- Data roots come from `configs/paths.yaml`, never from the script.
+  - Local: `cache_v2_base` and `cache_v2_clahe` under `/home/bhargav/BraTS2025/cache_v2/`.
+  - Colab: `/content/drive/MyDrive/cache_v2/{base,clahe}`.
+- Stage to VM disk before training (`cp` from Drive). Drive FUSE reads are slow. The whole cache is
+  23 GB (base about 49 MB and CLAHE about 20 MB per case). The 259 split cases need about 13 GB
+  for the base and about 18 GB with CLAHE (estimate: 259 cases times the per-case size).
+- The split is `configs/splits.json` (220 train / 39 val). Record its hash in the run snapshot.
+- Normalise once. The loader calls `load_case`, then `normalize(x, stats, mask)` per patch.
+  Never call `nnunet_normalization` on v2 data and never z-score a second time.
+  Pad RAW with 0 and the mask with False, then normalise. Never pad z with 0.
+- Intensity augmentation (gamma, bias) touches the base channels only. The CLAHE arms keep it on
+  (the proxy min correlation is 0.9521, a thin margin). Spatial augmentation touches all channels.
+- Keep GradScaler on. Count skipped steps in `n_grad_skip`. Decision 14 of the ADR has the full
+  dtype and AMP policy.
+- Do not train on a legacy cache and a v2 cache in one run, or compare a v2 run to v18 as if only
+  one variable changed.
+- Run order: A0 (4 channels) → A1 (+grad t2f, t1c) → A3 (+clahe t1c, optional, last). A2 is dismissed.
+- Val cases 00281 and 00287 have source defects (00281: about 40-45 degrees of yaw plus FOV
+  truncation; 00287: about 25-30 degrees of pitch and about 10 degrees of roll). The cache stores
+  them faithfully. Both are an argument for rotation augmentation.
