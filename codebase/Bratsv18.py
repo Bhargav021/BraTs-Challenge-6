@@ -1241,7 +1241,7 @@ def logits_to_probs(logits, use_sigmoid=True):
         without amplifying FPs or risking 0/0.
     """
     if isinstance(logits, tuple) and len(logits) == 2:
-        wt_logit, cls_logit = logits
+        wt_logit, cls_logit = logits[0].float(), logits[1].float()   # fp32 even if the model ran under autocast (ADR-001 decision 14)
         cls_probs = F.softmax(cls_logit, dim=1)                    # (B, 5, ...)
         if WT_CONDITIONAL_GATING:
             wt_p = torch.sigmoid(wt_logit)                         # (B, 1, ...)
@@ -1283,8 +1283,9 @@ class UNet3D(nn.Module):
     doesn't need DS — the binary task is easy enough.
     """
     def __init__(self, in_ch=IN_CHANNELS, nc=NUM_CLASSES, f=INIT_FILTERS,
-                 use_sigmoid=True, use_et_branch=False, use_cascade=None):
+                 use_sigmoid=True, use_et_branch=False, use_cascade=None, grad_idx=()):
         super().__init__()
+        self.grad_idx       = tuple(grad_idx)   # data-channel indices whose grad_mag the stem appends (ADR-001)
         # Flags kept for back-compat with run_training / checkpoint loading
         self.use_sigmoid    = True
         self.use_et_branch  = False
@@ -1293,7 +1294,7 @@ class UNet3D(nn.Module):
         self.nc             = nc
 
         # ── Encoder (unchanged from v15) ──────────────────────────────────────
-        self.e1=nn.Sequential(nn.Conv3d(in_ch,f,3,padding=1,bias=False),
+        self.e1=nn.Sequential(nn.Conv3d(in_ch+len(self.grad_idx),f,3,padding=1,bias=False),
                               nn.GroupNorm(get_groups(f),f),nn.ReLU(True),ResBlock(f))
         self.p1=nn.Conv3d(f,f,3,stride=2,padding=1,bias=False)
         self.e2=nn.Sequential(nn.Conv3d(f,f*2,3,padding=1,bias=False),
@@ -1368,6 +1369,7 @@ class UNet3D(nn.Module):
         self._init_heads(std=std)
 
     def forward(self, x, lbl=None):
+        if self.grad_idx: x = torch.cat([x, grad_mag(x[:, list(self.grad_idx)])], 1)
         e1=self.e1(x); e2=self.e2(self.p1(e1)); e3=self.e3(self.p2(e2)); b=self.bot(self.p3(e3))
         d3=self.d3(torch.cat([self.u3(F.interpolate(b ,e3.shape[2:],mode='trilinear',align_corners=False)),e3],dim=1))
         d2=self.d2(torch.cat([self.u2(F.interpolate(d3,e2.shape[2:],mode='trilinear',align_corners=False)),e2],dim=1))
@@ -1612,7 +1614,7 @@ def sliding_window_inference(model, volume, patch_size=PATCH_SIZE, overlap=HD95_
                 pat=volume[:,d0:d0+pd,h0:h0+ph,w0:w0+pw].unsqueeze(0).to(device)
                 with autocast(device_type=device.type, enabled=(device.type == 'cuda')):
                     raw_out = predict_tta(model, pat) if use_tta else model(pat)
-                    probs = logits_to_probs(raw_out, use_sigmoid=True)[0].cpu()
+                probs = logits_to_probs(raw_out, use_sigmoid=True)[0].cpu()
                 accum[:,d0:d0+pd,h0:h0+ph,w0:w0+pw]+=probs*gauss
                 weight_sum[:,d0:d0+pd,h0:h0+ph,w0:w0+pw]+=gauss
     res=accum/weight_sum.clamp(min=1e-8)
@@ -2676,9 +2678,16 @@ def save_checkpoint(path, model, opt, sched, scaler, epoch, best_score,
                 print(f"  [WARN] drive: {e}")
     except Exception as e: print(f"  [ERROR] ckpt: {e}")
 
+def _check_resume_spec(ck_flags):
+    """Refuse a checkpoint whose input spec differs from the current one; a missing 'input' key means the v1 spec (ADR-001)."""
+    ck_spec = (ck_flags or {}).get("input", V1_SPEC)
+    if ck_spec != input_spec():
+        raise ValueError(f"checkpoint input spec {ck_spec} != current input spec {input_spec()}; refusing to load it")
+
 def load_checkpoint(path, model, opt, sched, scaler, device):
     print(f"\n  ══ LOADING {os.path.getsize(path)/1e6:.1f} MB ══")
     ck=torch.load(path,map_location='cpu',weights_only=False)
+    _check_resume_spec(ck.get('flags'))   # before load_state_dict(strict=False) half-loads a different stem
 
     # v14: load with strict=False so v13 checkpoints (different head shapes)
     # don't crash — but warn loudly.
@@ -2731,7 +2740,7 @@ def _variant(name, flags, train_f, val_f, n_ep):
     vds=ImprovedBraTSDataset(val_f,  PATCH_SIZE,MINI_PATCHES_VAL,  False,min(3.,MINI_CACHE_GB))
     tld=DataLoader(tds,batch_size=BATCH_SIZE,shuffle=True, num_workers=0,drop_last=True)
     vld=DataLoader(vds,batch_size=BATCH_SIZE,shuffle=False,num_workers=0)
-    model=UNet3D(f=MINI_INIT_FILTERS,use_sigmoid=flags['sig'],use_et_branch=flags['etb']).to(DEVICE)
+    model=UNet3D(in_ch=IN_CHANNELS,f=MINI_INIT_FILTERS,use_sigmoid=flags['sig'],use_et_branch=flags['etb'],grad_idx=GRAD_IDX).to(DEVICE)
     crit =SegLoss(flags['sig']).to(DEVICE)
     _aux_ids_v = set()
     for mod in [model.proto, model.et_branch, model.cascade_head]:
@@ -3123,7 +3132,7 @@ def run_training(train_f, val_f, flags=None, args=None):
     prev_t_stats = tds.get_cache_stats()
     prev_v_stats = vds.get_cache_stats()
     print(f"\n  Train={len(tld)} batches  Val={len(vld)} batches")
-    model=UNet3D(f=INIT_FILTERS,use_sigmoid=USE_SIGMOID_HEADS,use_et_branch=USE_ET_BRANCH).to(DEVICE)
+    model=UNet3D(in_ch=IN_CHANNELS,f=INIT_FILTERS,use_sigmoid=USE_SIGMOID_HEADS,use_et_branch=USE_ET_BRANCH,grad_idx=GRAD_IDX).to(DEVICE)
     print(f"  Params: {sum(p.numel() for p in model.parameters() if p.requires_grad)/1e6:.2f}M")
 
     _aux_ids = set()
@@ -3160,7 +3169,8 @@ def run_training(train_f, val_f, flags=None, args=None):
     last_full_val_ep = start - 1
     gn_ema_state={'ema': 1.0, 'seeded': False}   # [V13-2] persists across epochs
     flags_cur={'sig':USE_SIGMOID_HEADS,'etb':USE_ET_BRANCH,'con':USE_CONSISTENCY,
-               'cur':USE_ET_CURRICULUM,'cascade':USE_CASCADE_REFINE,'two_stage':USE_TWO_STAGE_SCHED}
+               'cur':USE_ET_CURRICULUM,'cascade':USE_CASCADE_REFINE,'two_stage':USE_TWO_STAGE_SCHED,
+               'input':input_spec()}
 
     if RESUME_FROM_CHECKPOINT:
         start,st,gn_ema_state=load_checkpoint(RESUME_CHECKPOINT_PATH,model,opt,sched,scaler,DEVICE)
