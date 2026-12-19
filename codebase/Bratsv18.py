@@ -261,6 +261,10 @@ from scipy.ndimage import distance_transform_edt, binary_erosion
 from scipy.spatial import cKDTree
 from sklearn.model_selection import train_test_split
 from tqdm import tqdm
+import yaml
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.data.preprocess import MODS, grad_mag, load_case, normalize
 
 try:
     import psutil; _HAS_PSUTIL = True
@@ -471,6 +475,12 @@ WARMUP_EPOCHS           = 3      # was 8 — 8 wastes a third of mini budget
 WEIGHT_DECAY            = 3e-5
 EARLY_STOPPING_PATIENCE = 30
 IN_CHANNELS             = 5
+# cache v2 input spec (ADR-001); set by apply_input_spec(), recorded in checkpoints via input_spec()
+CACHE_VERSION           = "v1"
+CLAHE_DIR               = None
+CLAHE_MODS              = ()     # CLAHE sidecar channels appended to the 4 data channels
+GRAD_IDX                = ()     # indices into MODS whose grad_mag the model appends
+SNAPSHOT_EVERY          = 5
 NUM_CLASSES             = 5      # kept for label range (0..4); output is NUM_REGIONS
 PATCH_SIZE              = (128, 128, 128)   # cubic — easier shape for L4, less padding waste
 PATCHES_PER_SCAN_TRAIN  = 4
@@ -2896,6 +2906,7 @@ def load_or_create_splits(all_files, splits_path, exclude_ids, max_scans=None, t
     all_files = sorted(all_files, key=os.path.basename)
     exclude_set = set(parse_exclude_ids(exclude_ids))
     by_name = {os.path.basename(p): p for p in all_files}
+    by_name.update({k.removesuffix(".pt"): p for k, p in by_name.items()})  # split ids may omit .pt
 
     if splits_path and os.path.exists(splits_path) and os.path.getsize(splits_path) > 0:
         with open(splits_path, "r", encoding="utf-8") as f:
@@ -2905,7 +2916,7 @@ def load_or_create_splits(all_files, splits_path, exclude_ids, max_scans=None, t
         overlap = set(train_ids) & set(val_ids)
         if overlap:
             raise ValueError(f"Train/val split leakage detected in {splits_path}: {sorted(overlap)}")
-        bad_excl = [i for i in (train_ids + val_ids) if i in exclude_set]
+        bad_excl = [i for i in (train_ids + val_ids) if i.removesuffix(".pt") + ".pt" in exclude_set]
         if bad_excl:
             raise ValueError(f"Excluded scan ID(s) found in locked split {splits_path}: {bad_excl}")
         n_split = len(train_ids) + len(val_ids)
@@ -3609,8 +3620,33 @@ def run_alignment_self_check():
 # ══════════════════════════════════════════════════════════════════════════════
 #  ENTRY POINT
 # ══════════════════════════════════════════════════════════════════════════════
+V1_SPEC = {"cache": "v1", "in_ch": 5, "grad_idx": [], "clahe_mods": []}   # every checkpoint written before cache v2
+
+
+def input_spec() -> dict:
+    return {"cache": CACHE_VERSION, "in_ch": IN_CHANNELS, "grad_idx": list(GRAD_IDX), "clahe_mods": list(CLAHE_MODS)}
+
+
+def apply_input_spec(spec: dict, clahe_dir: "str | None") -> None:
+    """Set the input-spec globals from a spec dict. in_ch is derived: 5 for v1, 4 + len(clahe_mods) for v2."""
+    global CACHE_VERSION, CLAHE_MODS, CLAHE_DIR, GRAD_IDX, IN_CHANNELS
+    if spec["clahe_mods"] and not clahe_dir:
+        raise ValueError("--clahe-mods needs --clahe-dir (load_case ignores clahe_mods without a sidecar dir)")
+    CACHE_VERSION, CLAHE_DIR = spec["cache"], clahe_dir
+    CLAHE_MODS, GRAD_IDX = tuple(spec["clahe_mods"]), tuple(spec["grad_idx"])
+    IN_CHANNELS = 5 if CACHE_VERSION == "v1" else 4 + len(CLAHE_MODS)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="BraTS-PEDs 2025 v18 Dual-Head UNet3D Training CLI")
+    p.add_argument("--config", type=str, default=None,
+                   help="YAML of flag defaults (keys = flag names with underscores); explicit CLI flags win.")
+    p.add_argument("--cache", choices=["v1", "v2"], default="v1", help="Input cache: v1 (legacy .pt) or v2 (ADR-001).")
+    p.add_argument("--clahe-dir", type=str, default=None, help="v2: CLAHE sidecar directory.")
+    p.add_argument("--clahe-mods", type=str, default="", help="v2: comma list of CLAHE sidecar channels to append (needs --clahe-dir).")
+    p.add_argument("--grad-channels", type=str, default="",
+                   help="v2: comma list of modalities whose gradient magnitude the model appends (e.g. t2f,t1c).")
+    p.add_argument("--snapshot-every", type=int, default=5, help="Keep a checkpoint snapshot every N epochs (0 disables).")
     p.add_argument("--data-dir", type=str, default="/content/drive/MyDrive/InputScans_Final",
                    help="Source directory containing preprocessed .pt scans.")
     p.add_argument("--output-dir", type=str, default=None,
@@ -3670,7 +3706,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def parse_args(argv=None):
-    return build_arg_parser().parse_args(argv)
+    p = build_arg_parser()
+    if cfg_path := p.parse_known_args(argv)[0].config:
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        if bad := sorted(set(cfg) - set(vars(p.parse_args([])))):
+            p.error(f"--config {cfg_path}: unknown key(s) {bad}")
+        p.set_defaults(**cfg)
+    return p.parse_args(argv)
 
 
 def _apply_cli_config(args):
@@ -3681,7 +3724,21 @@ def _apply_cli_config(args):
     global HD95_EVAL_INTERVAL, HD95_SKIP_EP1, FULL_VAL_INTERVAL, FULL_VAL_MAX_CASES, PROB_MAP_INTERVAL
     global EARLY_STOPPING_PATIENCE, CALIBRATE_L4, SLOW_EPOCH_THRESHOLD_MIN, EXIT_ON_SLOW_EPOCH
     global EMBED_ANALYSIS_EVERY, EMBED_RUN_NOW, EMBED_MAX_VOXELS
-    global MAX_CONSECUTIVE_OOMS, LOG_BATCH_INTERVAL, DEBUG_MODE, SKIP_ALIGNMENT_CHECK
+    global MAX_CONSECUTIVE_OOMS, LOG_BATCH_INTERVAL, DEBUG_MODE, SKIP_ALIGNMENT_CHECK, SNAPSHOT_EVERY
+
+    clahe, grad = ([m for m in s.split(",") if m] for s in (args.clahe_mods, args.grad_channels))
+    if args.cache == "v1":
+        if args.clahe_dir or clahe or grad:
+            raise ValueError("--clahe-dir/--clahe-mods/--grad-channels need --cache v2")
+    else:
+        if not args.output_dir:  # the default paths point at the v18 artifacts on Drive
+            raise ValueError("--cache v2 needs --output-dir (the default paths would overwrite the v18 artifacts)")
+        if not (args.splits_file and os.path.exists(args.splits_file)):
+            raise ValueError(f"--cache v2 needs an existing --splits-file, got {args.splits_file!r}")
+        for flag, mods in (("--clahe-mods", clahe), ("--grad-channels", grad)):
+            if bad := [m for m in mods if m not in MODS]:
+                raise ValueError(f"{flag}: unknown modality {bad}, expected {list(MODS)}")
+    apply_input_spec({"cache": args.cache, "grad_idx": tuple(MODS.index(m) for m in grad), "clahe_mods": clahe}, args.clahe_dir)
 
     DATA_DIR = args.data_dir
     STAGE_DIR = args.stage_dir
@@ -3708,6 +3765,7 @@ def _apply_cli_config(args):
     LOG_BATCH_INTERVAL = args.log_batch_interval
     DEBUG_MODE = bool(args.debug)
     SKIP_ALIGNMENT_CHECK = bool(args.skip_alignment_check)
+    SNAPSHOT_EVERY = args.snapshot_every
 
     if args.output_dir:
         out = args.output_dir

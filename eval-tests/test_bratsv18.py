@@ -106,6 +106,11 @@ def brats_mod(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "EARLY_STOPPING_PATIENCE", 30)
     monkeypatch.setattr(m, "MAX_CONSECUTIVE_OOMS", 5)
     monkeypatch.setattr(m, "LOG_BATCH_INTERVAL", 1)
+    # restore at teardown the globals that in-process _apply_cli_config calls assign
+    for name in ("CACHE_SIZE_GB", "FULL_VAL_INTERVAL", "FULL_VAL_MAX_CASES", "EMBED_MAX_VOXELS", "DEBUG_MODE",
+                 "SKIP_ALIGNMENT_CHECK", "CACHE_VERSION", "CLAHE_DIR", "CLAHE_MODS", "GRAD_IDX", "IN_CHANNELS",
+                 "SNAPSHOT_EVERY"):
+        monkeypatch.setattr(m, name, getattr(m, name))
     m.hard_negative_miner.reset()
     return m
 
