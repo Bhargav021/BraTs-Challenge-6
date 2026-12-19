@@ -51,3 +51,4 @@ Spec: `/home/bhargav/BraTS2025/BraTS/docs/ADR-001-preprocessing-cache-v2.md`.
 - Two val cases are source defects that the cache stores faithfully: 00281 (about 40-45 degrees
   of yaw, FOV truncation) and 00287 (about 25-30 degrees of pitch, about 10 degrees of roll).
   They are an argument for rotation augmentation.
+- Rotation augmentation: warp RAW and the mask, then normalize. A z-scored fill is z(lo), never 0 (spatial augmentation rule in `data-pipeline.md`).

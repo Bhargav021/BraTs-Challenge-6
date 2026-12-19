@@ -53,7 +53,8 @@ Layout guard:
 Inference and output:
 - Normalise once with `normalize(x, stats, mask)`, per volume. Never z-score twice.
   Pad RAW with 0 and the mask with False, then normalise. Never pad z with 0.
-- Run `grad_mag` on the GPU on the z-scored volume, with autocast off.
+- `grad_mag` runs inside the model wrapper, once per sliding window (ADR decision 8). The eval script never
+  calls it; it feeds the 4+k normalized channels only.
 - Predictions go through `to_native(pred, meta)` (default `restore_air=False`) and
   `write_nifti(arr, meta, path)`. That writes uint8 with `meta["affine_native"]`, the t1c affine.
 - Spacing comes from `meta["spacing"]`, never from a 1 mm default.

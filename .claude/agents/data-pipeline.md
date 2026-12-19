@@ -82,6 +82,10 @@ keys `cache_v2_base` and `cache_v2_clahe`. Every new run reads cache v2.
   after the fix.
 - Padding rule for the trainer and inference: pad RAW with 0 and the mask with False,
   THEN normalize. Never pad z with 0.
+- Spatial augmentation (rotation, scaling, elastic deformation): warp the RAW volume and the mask
+  first, then normalize. If a step must warp the z-scored data instead, fill with the per-channel
+  air value z(lo), never 0. Zero is the head mean, so a zero fill brings back the mask-edge step
+  and the grad(t2f) ring.
 - Gradient channels (`grad_mag`) run on the GPU after augmentation, on z-scored t2f and t1c.
   They are never stored.
 - Intensity augmentation (gamma, bias) touches the base channels only. Spatial augmentation

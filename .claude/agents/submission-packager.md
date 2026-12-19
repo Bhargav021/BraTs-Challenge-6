@@ -27,14 +27,26 @@ Then verify, with actual runs and pasted output:
 - A dry run on at least 3 held-out cases end-to-end, from raw input to written file.
 
 Container pipeline (cache v2, ADR-001), per test case:
-1. Run `build_case(case_dir, cfg)` on the test NIfTI with no label. Use `configs/cache_v2.yaml`.
+1. Build the case with `configs/cache_v2.yaml`: `raw = load_raw(case_dir, cfg["modalities"])`, then
+   `case = build_case(case_dir, cfg, raw)`. The test case has no label.
    Assert the container's `cfg_hash(cfg)` equals `meta["cfg_hash"]` of the training cache. Compare the
    full 40-character sha1 (it starts with f9fb54f8), never the 8-character prefix.
-2. Normalise once with `normalize(x, stats, mask)`. Pad RAW with 0 and the mask with False first.
-   Never pad z with 0. CLAHE arms also run `clahe_channels`. `grad_mag` runs inside the model.
-3. Run sliding-window inference and take the argmax as uint8.
-4. Map the prediction back with `to_native(pred, meta)`, using the default `restore_air=False`.
-5. Write it with `write_nifti(arr, meta, path)`: uint8, with the t1c affine (`meta["affine_native"]`).
+   Wrap this step per case. If `build_case` raises (the f16 guard), or `case["image"]` or its stats hold
+   a non-finite value (a NaN passes the f16 guard), log it and fall back: `np.nan_to_num` the raw, clip it
+   to below 60000, then rebuild. If `load_raw` raises (a spacing or shape check), there is no raw to repair:
+   log it and write an all-zero uint8 NIfTI on the t1c grid. A test case must never be left without a
+   prediction, because a missing case scores as a total miss.
+2. CLAHE arms (A3) build the extra channels the way the build CLI does (`preprocess.py` `run_case`), from the
+   float64 raw and not the float16 image (they differ by up to 2e-2): crop it to the case bbox with
+   `raw64 = raw[0][(slice(None), *(slice(*b) for b in case["meta"]["bbox"]))]`, then
+   `s = clahe_channels(case, cfg, raw64)`. Keep only the channels in the run's `clahe_mods` (A3: t1c):
+   `sel = [s["mods"].index(m) for m in clahe_mods]`. Append `s["clahe"][sel]` to the image and
+   `s["stats"][k][sel]` to each stats array. That is the same selection as `load_case(clahe_mods=[...])`.
+3. Normalise once with `normalize(x, stats, mask)`. Pad RAW with 0 and the mask with False first.
+   Never pad z with 0. `grad_mag` runs inside the model.
+4. Run sliding-window inference and take the argmax as uint8.
+5. Map the prediction back with `to_native(pred, meta)`, using the default `restore_air=False`.
+6. Write it with `write_nifti(arr, meta, path)`: uint8, with the t1c affine (`meta["affine_native"]`).
 Compare the output shape and affine with the input t1c file on a real case and print the result.
 
 ## Verified facts (2026-12-19)
