@@ -707,9 +707,10 @@ def regions_to_labels(region_probs, thresholds=None):
 # ══════════════════════════════════════════════════════════════════════════════
 class IntensityAugmentation:
     def __init__(self, p=0.3): self.p = p
-    def __call__(self, img):
+    def __call__(self, img, fg_mask=None):
         n_mri = min(4, img.shape[0])
-        fg_mask = (img[:n_mri] != 0).any(dim=0)
+        has_mask = fg_mask is not None
+        fg_mask = fg_mask.bool() if has_mask else (img[:n_mri] != 0).any(dim=0)
         if not fg_mask.any():
             return img
         img = img.clone()
@@ -737,9 +738,10 @@ class IntensityAugmentation:
         if torch.rand(1).item() < self.p:
             noise = torch.randn_like(mri) * 0.05
             mri[:, fg_mask] = mri[:, fg_mask] + noise[:, fg_mask]
-        mri[:, ~fg_mask] = 0.0
+        if not has_mask:
+            mri[:, ~fg_mask] = 0.0
         img[:n_mri] = mri
-        if img.shape[0] > 4:
+        if not has_mask and img.shape[0] > 4:
             img[4:, ~fg_mask] = 0.0
         return img
 
@@ -820,6 +822,38 @@ def _safe_cache_limit(req_gb, num_workers=1):
         print(f"  [CacheRAM] per-worker limit={lim:.1f} GB (num_workers={num_workers})")
     return lim
 
+def _clahe_path(path) -> "str | None":
+    return os.path.join(CLAHE_DIR, os.path.basename(path)) if CLAHE_MODS else None
+
+
+def _v2_case(path) -> dict:
+    try:
+        c = load_case(path, _clahe_path(path), list(CLAHE_MODS) or None)
+        meta = c["meta"]
+        ver_layout = (meta["version"], meta["layout"])
+    except KeyError as e:
+        raise ValueError(f"{path}: not a cache v2 file (missing {e})") from e
+    if ver_layout != ("v2.0", "RAS"):
+        raise ValueError(f"{path}: expected cache v2 ('v2.0', 'RAS'), got {ver_layout}")
+    return c
+
+
+def load_volume(path):
+    # ponytail: real v2 crops are >= 130 >= PATCH 128; a crop smaller than the patch would be zero-padded by sliding_window_inference (head mean, not air).
+    if CACHE_VERSION == "v2":
+        c = _v2_case(path)
+        meta = c["meta"]
+        img = normalize(c["image"], c["stats"], c["mask"])
+        lbl = c["label"].long() if c.get("label") is not None else None
+        return img, lbl, tuple(meta["spacing"]), meta
+    raw = torch.load(path, map_location="cpu", weights_only=False)
+    spacing = _extract_spacing(raw)
+    img = nnunet_normalization(raw["image"].float())
+    lbl = raw["label"].long()
+    del raw
+    return img, lbl, spacing, None
+
+
 class ImprovedBraTSDataset(Dataset):
     def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0, num_workers=1):
         self.files=files; self.psize=patch_size; self.pps=patches_per_scan
@@ -865,17 +899,20 @@ class ImprovedBraTSDataset(Dataset):
         if wid < 0 or wid >= self._stats.shape[0]:
             wid = self._stats.shape[0] - 1
         return wid
+    def _read(self, path):
+        raw=torch.load(path,map_location='cpu',weights_only=False)
+        spacing = _extract_spacing(raw)
+        img=raw['image'].float(); lbl=raw['label'].long(); del raw
+        img,lbl=self._pad(img,lbl); img=nnunet_normalization(img)
+        return img.half(), lbl.to(torch.uint8), spacing
     def _load(self, path):
         wid = self._worker_slot()
         if path in self.cache:
             self._stats[wid, 0] += 1
             self.cache.move_to_end(path); img16,lbl8=self.cache[path]; return img16.float(),lbl8.long()
         try:
-            raw=torch.load(path,map_location='cpu',weights_only=False)
-            spacing = _extract_spacing(raw)
-            img=raw['image'].float(); lbl=raw['label'].long(); del raw
+            img16, lbl8, spacing = self._read(path)
             self.spacings[path] = spacing
-            img,lbl=self._pad(img,lbl); img=nnunet_normalization(img); img16=img.half(); lbl8=lbl.to(torch.uint8)
             nb=self._nb(img16.numpy(),lbl8.numpy())
             while self.cache_bytes+nb>self.max_bytes and self.cache:
                 _,(ev,el)=self.cache.popitem(last=False)
@@ -885,8 +922,16 @@ class ImprovedBraTSDataset(Dataset):
             self._stats[wid, 1] += 1
             self._stats[wid, 3] = self.cache_bytes
             self._stats[wid, 4] = len(self.cache)
-            return img,lbl
+            return img16.float(), lbl8.long()
         except Exception as e: print(f"[load err] {path}: {e}"); return None
+    def _post(self, ip, path, train):
+        return self.aug(ip) if train else ip
+    def volume(self, path):
+        d = self._load(path)
+        if d is None:
+            return None
+        img, lbl = d
+        return img, lbl, self.get_spacing(path)
     def _pad(self, img, lbl):
         pad=[]
         for dim,pd in zip(img.shape[1:],self.psize):
@@ -967,7 +1012,7 @@ class ImprovedBraTSDataset(Dataset):
             d=self._load(path)
             if d is None: return torch.zeros(IN_CHANNELS,*self.psize),torch.zeros(self.psize,dtype=torch.long)
             img,lbl=d
-            if self.is_train: ip,lp=self._sample(img,lbl); ip,lp=self._aug(ip,lp); ip=self.aug(ip)
+            if self.is_train: ip,lp=self._sample(img,lbl); ip,lp=self._aug(ip,lp); ip=self._post(ip,path,True)
             else:
                 D,H,W=lbl.shape; pd,ph,pw=self.psize
                 md, mh, mw = max(0, D - pd), max(0, H - ph), max(0, W - pw)
@@ -990,10 +1035,43 @@ class ImprovedBraTSDataset(Dataset):
                     h0 = int(round(mh * fh)) if mh >= 4 else (mh if ((sub // 2) % 2 == 1) else 0)
                     w0 = int(round(mw * fw)) if mw >= 4 else (mw if ((sub // 4) % 2 == 1) else 0)
                 ip,lp=self._ext(img,lbl,d0,h0,w0)
+                ip=self._post(ip,path,False)
             return ip,lp
         except Exception as e:
             print(f"[getitem err]: {e}")
             return torch.zeros(IN_CHANNELS,*self.psize),torch.zeros(self.psize,dtype=torch.long)
+
+
+class CacheV2Dataset(ImprovedBraTSDataset):
+    def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0, num_workers=1):
+        self.stats = {}
+        if CLAHE_MODS and files:
+            c = torch.load(_clahe_path(files[0]), map_location='cpu', mmap=True, weights_only=False)
+            if bad := [m for m in CLAHE_MODS if m not in c["mods"]]:
+                raise ValueError(f"--clahe-mods {bad} not in sidecar mods {list(c['mods'])}")
+        super().__init__(files, patch_size, patches_per_scan, is_training, max_cache_gb, num_workers)
+
+    def _read(self, path):
+        c = _v2_case(path)
+        if c["label"] is None:
+            raise ValueError(f"{path}: cache v2 case has no label")
+        self.stats[path] = c["stats"]
+        img = torch.cat([c["image"].half(), c["mask"][None].half()], dim=0)
+        lbl = c["label"].long()
+        img, lbl = self._pad(img, lbl)
+        return img.half(), lbl.to(torch.uint8), tuple(c["meta"]["spacing"])
+
+    def _post(self, ip, path, train):
+        m = ip[-1] > 0.5
+        z = normalize(ip[:-1], self.stats[path], m)
+        return self.aug(z, fg_mask=m) if train else z
+
+    def volume(self, path):
+        d = self._load(path)
+        if d is None:
+            return None
+        img, lbl = d
+        return self._post(img, path, False), lbl, self.get_spacing(path)
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  MODEL COMPONENTS
@@ -2016,9 +2094,7 @@ def save_rich_visualization(model, val_files, epoch, device, n_cases=3, history=
     with torch.no_grad():
         for ci, path in enumerate(val_files[:n_cases]):
             try:
-                raw=torch.load(path,map_location='cpu',weights_only=False)
-                img_full=raw['image'].float(); gt_full=raw['label'].long(); del raw; gc.collect()
-                img_norm=nnunet_normalization(img_full.clone())
+                img_norm, gt_full, _, _ = load_volume(path); gc.collect()
                 D,H,W=gt_full.shape; pd,ph,pw=PATCH_SIZE
                 d0,h0,w0=max(0,(D-pd)//2),max(0,(H-ph)//2),max(0,(W-pw)//2)
                 ip=img_norm[:,d0:d0+pd,h0:h0+ph,w0:w0+pw].unsqueeze(0).to(device)
@@ -2032,8 +2108,8 @@ def save_rich_visualization(model, val_files, epoch, device, n_cases=3, history=
 
                 tumor_mask=(lp>0)
                 z_mid=int(np.argmax(tumor_mask.sum(axis=(1,2)))) if tumor_mask.any() else lp.shape[0]//2
-                t1c=img_full[0,d0:d0+pd,h0:h0+ph,w0:w0+pw].numpy()[z_mid]
-                t2f=img_full[2,d0:d0+pd,h0:h0+ph,w0:w0+pw].numpy()[z_mid]
+                t1c=img_norm[0,d0:d0+pd,h0:h0+ph,w0:w0+pw].numpy()[z_mid]
+                t2f=img_norm[2,d0:d0+pd,h0:h0+ph,w0:w0+pw].numpy()[z_mid]
                 gt_sl=lp[z_mid]; pr_sl=pred_cls[z_mid]
                 # ET channel is ET_LABEL (=1, raw label 1) in the softmax output
                 et_prob = probs_cls[ET_LABEL].numpy()[z_mid]
@@ -2449,17 +2525,12 @@ def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, data
     for path in eval_files:
         try:
             if dataset_cache is not None:
-                loaded = dataset_cache._load(path)
+                loaded = dataset_cache.volume(path)
                 if loaded is None:
                     continue
-                img_norm, gt_t = loaded
-                spacing = dataset_cache.get_spacing(path)
+                img_norm, gt_t, spacing = loaded
             else:
-                raw = torch.load(path, map_location='cpu', weights_only=False)
-                spacing = _extract_spacing(raw)
-                img_norm = nnunet_normalization(raw['image'].float())
-                gt_t = raw['label'].long()
-                del raw
+                img_norm, gt_t, spacing = load_volume(path)[:3]
                 gc.collect()
 
             pm = sliding_window_inference(
@@ -2736,8 +2807,9 @@ def load_checkpoint(path, model, opt, sched, scaler, device):
 def _variant(name, flags, train_f, val_f, n_ep):
     torch.manual_seed(42); random.seed(42); np.random.seed(42)
     hard_negative_miner.reset()
-    tds=ImprovedBraTSDataset(train_f,PATCH_SIZE,MINI_PATCHES_TRAIN,True,MINI_CACHE_GB)
-    vds=ImprovedBraTSDataset(val_f,  PATCH_SIZE,MINI_PATCHES_VAL,  False,min(3.,MINI_CACHE_GB))
+    ds_cls = CacheV2Dataset if CACHE_VERSION == "v2" else ImprovedBraTSDataset
+    tds=ds_cls(train_f,PATCH_SIZE,MINI_PATCHES_TRAIN,True,MINI_CACHE_GB)
+    vds=ds_cls(val_f,  PATCH_SIZE,MINI_PATCHES_VAL,  False,min(3.,MINI_CACHE_GB))
     tld=DataLoader(tds,batch_size=BATCH_SIZE,shuffle=True, num_workers=0,drop_last=True)
     vld=DataLoader(vds,batch_size=BATCH_SIZE,shuffle=False,num_workers=0)
     model=UNet3D(in_ch=IN_CHANNELS,f=MINI_INIT_FILTERS,use_sigmoid=flags['sig'],use_et_branch=flags['etb'],grad_idx=GRAD_IDX).to(DEVICE)
@@ -2878,9 +2950,8 @@ def save_prob_maps(model, val_files, epoch, device, n=PROB_MAP_NUM_CASES):
     os.makedirs(PROB_MAP_SAVE_DIR,exist_ok=True); model.eval()
     for path in val_files[:n]:
         try:
-            raw=torch.load(path,map_location='cpu',weights_only=False)
-            img=raw['image'].float(); lbl=raw['label'].long(); del raw; gc.collect()
-            img=nnunet_normalization(img); D,H,W=lbl.shape; pd,ph,pw=PATCH_SIZE
+            img, lbl, _, _ = load_volume(path); gc.collect()
+            D,H,W=lbl.shape; pd,ph,pw=PATCH_SIZE
             d0,h0,w0=max(0,(D-pd)//2),max(0,(H-ph)//2),max(0,(W-pw)//2)
             ip=img[:,d0:d0+pd,h0:h0+ph,w0:w0+pw].unsqueeze(0).to(device)
             lp=lbl[d0:d0+pd,h0:h0+ph,w0:w0+pw].numpy()
@@ -3105,10 +3176,11 @@ def run_training(train_f, val_f, flags=None, args=None):
     total_cache_lim = _safe_cache_limit(CACHE_SIZE_GB, num_workers=1)
     val_cache_gb = min(4.0, 0.20 * total_cache_lim)
     train_cache_gb = max(0.5, total_cache_lim - val_cache_gb)
+    ds_cls = CacheV2Dataset if CACHE_VERSION == "v2" else ImprovedBraTSDataset
     print("  [Train Dataset]")
-    tds=ImprovedBraTSDataset(train_f,PATCH_SIZE,PATCHES_PER_SCAN_TRAIN,True,train_cache_gb,num_workers=NUM_WORKERS)
+    tds=ds_cls(train_f,PATCH_SIZE,PATCHES_PER_SCAN_TRAIN,True,train_cache_gb,num_workers=NUM_WORKERS)
     print("  [Val Dataset]")
-    vds=ImprovedBraTSDataset(val_f,  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,val_cache_gb,num_workers=0)
+    vds=ds_cls(val_f,  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,val_cache_gb,num_workers=0)
 
     def mk_loader(ds, sh, dl=False, nw=None):
         if len(ds) == 0:
@@ -3845,7 +3917,29 @@ def discover_scan_files(data_dir: str) -> list[str]:
 
 
 def verify_scan_encoding(sample_path: str) -> None:
-    """Verify preprocessed .pt matches 5-ch (t1c,t1n,t2f,t2w,grad_t1c) + {0..4} labels."""
+    """Verify preprocessed .pt matches 5-ch (t1c,t1n,t2f,t2w,grad_t1c) + {0..4} labels (v1) or cache v2 (ADR-001)."""
+    if CACHE_VERSION == "v2":
+        c = _v2_case(sample_path)
+        img, lbl, mask = c["image"], c["label"], c["mask"]
+        if lbl is None:
+            raise ValueError(f"{sample_path}: cache v2 case has no label")
+        if img.ndim != 4 or img.shape[0] != IN_CHANNELS:
+            raise ValueError(f"Expected image shape ({IN_CHANNELS}, D, H, W) in {sample_path}, got {tuple(img.shape)}")
+        if img.dtype != torch.float16:
+            raise ValueError(f"Expected float16 image in {sample_path}, got {img.dtype}")
+        if lbl.ndim != 3 or tuple(mask.shape) != tuple(lbl.shape):
+            raise ValueError(f"Mask shape {tuple(mask.shape)} != label shape {tuple(lbl.shape)} in {sample_path}")
+        lmin, lmax = int(lbl.min().item()), int(lbl.max().item())
+        if lmin < 0 or lmax >= NUM_CLASSES:
+            raise ValueError(f"Label values out of {{0..{NUM_CLASSES - 1}}} in {sample_path}: [{lmin}, {lmax}]")
+        z = normalize(img, c["stats"], mask)
+        if not torch.isfinite(z).all() or z.abs().max().item() >= 100:
+            raise ValueError(f"Normalized v2 values out of range in {sample_path}")
+        print(
+            f"  [ENCODING v2] {os.path.basename(sample_path)}: image={tuple(img.shape)} {img.dtype} "
+            f"clahe={list(CLAHE_MODS)} | label={tuple(lbl.shape)} {lbl.dtype} range=[{lmin},{lmax}]"
+        )
+        return
     raw = torch.load(sample_path, map_location="cpu", weights_only=False)
     if not isinstance(raw, dict) or "image" not in raw or "label" not in raw:
         raise ValueError(f"Expected dict with 'image' and 'label' in {sample_path}")

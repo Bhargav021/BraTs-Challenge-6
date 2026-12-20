@@ -1,4 +1,5 @@
 import json
+import math
 
 import pytest
 import torch
@@ -138,3 +139,131 @@ def test_resume_spec_checked_before_state_dict(brats_mod, tmp_path, monkeypatch)
     monkeypatch.setattr(brats_mod, "CACHE_VERSION", "v2"); monkeypatch.setattr(brats_mod, "IN_CHANNELS", 4)
     with pytest.raises(ValueError, match="input spec"):
         brats_mod.load_checkpoint(str(p), brats_mod.UNet3D(in_ch=4, f=8), None, None, None, torch.device("cpu"))
+
+
+def v2on(m, monkeypatch, cache, clahe=()):
+    monkeypatch.setattr(m, "CACHE_VERSION", "v2")
+    monkeypatch.setattr(m, "IN_CHANNELS", 4 + len(clahe))
+    monkeypatch.setattr(m, "CLAHE_MODS", tuple(clahe))
+    monkeypatch.setattr(m, "CLAHE_DIR", str(cache["clahe"]) if clahe else None)
+    monkeypatch.setattr(m, "GRAD_IDX", ())
+
+
+def test_v2_reader_rejects_v1_file(brats_mod, tmp_path):
+    p = tmp_path / "a.pt"
+    torch.save({"image": torch.zeros(5, 4, 4, 4), "label": torch.zeros(4, 4, 4)}, p)
+    with pytest.raises(ValueError, match="cache v2"):
+        brats_mod._v2_case(str(p))
+
+
+def test_load_volume_v2_matches_normalize(brats_mod, v2_cache, monkeypatch):
+    v2on(brats_mod, monkeypatch, v2_cache)
+    p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
+    img, lbl, sp, meta = brats_mod.load_volume(p)
+    c = pp.load_case(p)
+    assert img.dtype == torch.float32 and img.shape[0] == 4
+    assert torch.equal(img, pp.normalize(c["image"], c["stats"], c["mask"]))
+    assert sp == (1.0, 1.0, 1.0) and meta["layout"] == "RAS" and torch.equal(lbl, c["label"].long())
+
+
+def test_cache_v2_volume_pad_is_air(brats_mod, v2_cache, monkeypatch):  # Review Focus 2
+    v2on(brats_mod, monkeypatch, v2_cache)
+    p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
+    ds = brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, False, 0.5)
+    vol, lbl, _ = ds.volume(p)
+    raw, _ = ds._load(p)
+    m = raw[-1] > 0.5
+    s = ds.stats[p]
+    assert all(d >= 32 for d in vol.shape[1:]) and pp.load_case(p)["image"].shape[3] < 32  # Z was padded
+    air = torch.as_tensor((s["lo"] - s["mean"]) / s["std"], dtype=torch.float32)
+    assert torch.allclose(vol[:, ~m], air[:, None].expand(-1, int((~m).sum())), atol=1e-5)
+
+
+def test_cache_v2_dataset_patch_normalized_float32(brats_mod, v2_cache, monkeypatch):
+    v2on(brats_mod, monkeypatch, v2_cache)
+    p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
+    ip, lp = brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, True, 0.5)[0]
+    assert ip.shape == (4, 32, 32, 32) and ip.dtype == torch.float32 and torch.isfinite(ip).all() and ip.abs().max() < 100
+    assert lp.shape == (32, 32, 32)
+
+
+def test_cache_v2_dataset_rejects_unlabeled_case(brats_mod, v2_cache, monkeypatch):  # Review Focus 1
+    v2on(brats_mod, monkeypatch, v2_cache)
+    p = str(v2_cache["base"] / f"{v2_cache['unlabeled_id']}.pt")
+    with pytest.raises(ValueError, match="no label"):
+        brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, True, 0.5)._read(p)
+
+
+def test_cache_v2_dataset_clahe_t1c_has_5_channels(brats_mod, v2_cache, monkeypatch):
+    v2on(brats_mod, monkeypatch, v2_cache, clahe=("t1c",))
+    p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
+    ip, _ = brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, False, 0.5)[0]
+    assert ip.shape[0] == 5
+
+
+def test_cache_v2_dataset_rejects_missing_clahe_mod_in_sidecar(brats_mod, v2_cache, monkeypatch):
+    v2on(brats_mod, monkeypatch, v2_cache, clahe=("t1n",))
+    p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
+    with pytest.raises(ValueError, match=r"--clahe-mods") as exc:
+        brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, False, 0.5)._read(p)
+    assert "t1n" in str(exc.value)
+
+
+def test_intensity_aug_with_mask_only_touches_masked_base_channels(brats_mod, monkeypatch):
+    torch.manual_seed(0)
+    img = torch.randn(5, 8, 8, 8)
+    m = torch.zeros(8, 8, 8, dtype=torch.bool)
+    m[:4] = True
+    out = brats_mod.IntensityAugmentation(p=1.0)(img.clone(), fg_mask=m)
+    assert torch.equal(out[:, ~m], img[:, ~m]) and torch.equal(out[4], img[4])
+    assert not torch.equal(out[:4][:, m], img[:4][:, m])
+
+
+def test_verify_scan_encoding_v2(brats_mod, v2_cache, monkeypatch):
+    v2on(brats_mod, monkeypatch, v2_cache)
+    b = v2_cache["base"]
+    brats_mod.verify_scan_encoding(str(b / f"{v2_cache['train_ids'][0]}.pt"))
+    with pytest.raises(ValueError, match="no label"):
+        brats_mod.verify_scan_encoding(str(b / f"{v2_cache['unlabeled_id']}.pt"))
+    v2on(brats_mod, monkeypatch, v2_cache, clahe=("t1c",))
+    monkeypatch.setattr(brats_mod, "CLAHE_DIR", str(b.parent / "missing"))
+    with pytest.raises(FileNotFoundError):
+        brats_mod.verify_scan_encoding(str(b / f"{v2_cache['train_ids'][0]}.pt"))
+
+
+def test_run_training_v2_one_epoch_all_readers(brats_mod, v2_cache, monkeypatch, tmp_path, capsys):
+    v2on(brats_mod, monkeypatch, v2_cache)
+    monkeypatch.setattr(brats_mod, "GRAD_IDX", (2, 0))
+    out_dir = tmp_path / "v2_run_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for k, v in dict(
+        PATCH_SIZE=(32, 32, 32),
+        INIT_FILTERS=8,
+        BATCH_SIZE=1,
+        ACCUM_STEPS=1,
+        PATCHES_PER_SCAN_TRAIN=1,
+        PATCHES_PER_SCAN_VAL=1,
+        NUM_WORKERS=0,
+        DEVICE=torch.device("cpu"),
+        HD95_EVAL_INTERVAL=1,
+        HD95_SKIP_EP1=False,
+        PROB_MAP_INTERVAL=1,
+        EPOCHS=1,
+        MODEL_SAVE_PATH=str(out_dir / "best_brats_v18.pt"),
+        LOCAL_CKPT_PATH=str(out_dir / "resume_checkpoint_v18.pt"),
+        DRIVE_CKPT_PATH=str(out_dir / "drive_resume_checkpoint_v18.pt"),
+        METRICS_PATH=str(out_dir / "metrics_v18.jsonl"),
+        STATUS_PATH=str(out_dir / "status_v18.json"),
+        PID_PATH=str(out_dir / "brats_v18.pid"),
+        PROB_MAP_SAVE_DIR=str(out_dir / "prob_maps_v18"),
+        VIZ_SAVE_DIR=str(out_dir / "viz_v18"),
+    ).items():
+        monkeypatch.setattr(brats_mod, k, v)
+    f = lambda ids: [str(v2_cache["base"] / f"{i}.pt") for i in ids]
+    brats_mod.run_training(f(v2_cache["train_ids"]), f(v2_cache["val_ids"]))
+    out = capsys.readouterr().out
+    for tok in ("[load err]", "[getitem err]", "[ProbMap]", "[VIZ] Case", "[VIZ] Curve", "[FULL-VAL] BraTS-PED"):
+        assert tok not in out
+    assert "[FULL-VAL] n=2" in out
+    rows = [json.loads(l) for l in open(brats_mod.METRICS_PATH)]
+    assert len(rows) == 1 and math.isfinite(rows[0]["combined_score"])
