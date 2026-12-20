@@ -1,12 +1,17 @@
 """src/infer.py on tiny fake scans with a random-init UNet3D (CPU)."""
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+import nibabel as nib
 import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 from src import infer  # noqa: E402
+from src.data import preprocess as pp  # noqa: E402
 
 B = infer.B
 SHAPE = (48, 48, 40)
@@ -15,6 +20,8 @@ SHAPE = (48, 48, 40)
 @pytest.fixture(autouse=True)
 def _synthetic_layout(monkeypatch):
     monkeypatch.setattr(infer, "TRAIN_HW", SHAPE[1:])  # let the tiny fake scans pass the layout guard
+    for n in ("CACHE_VERSION", "CLAHE_DIR", "CLAHE_MODS", "GRAD_IDX", "IN_CHANNELS"):
+        monkeypatch.setattr(B, n, getattr(B, n))
 
 
 @pytest.fixture
@@ -181,3 +188,70 @@ def test_resume_checkpoint_layout_loads(tmp_path, small_model):
     assert infer.main(args) == 0
     meta = json.loads((tmp_path / "out" / "meta.json").read_text())
     assert (meta["ckpt_epoch"], meta["n_ok"]) == (11, 2)
+
+
+def _v2_ckpt(tmp_path, grad=(2, 0)):  # random-init f=8 model, flags.input = v2 spec with in_ch 4
+    m = B.UNet3D(in_ch=4, f=8, grad_idx=grad)
+    p = tmp_path / "v2best.pt"
+    torch.save({
+        "model": m.state_dict(), "epoch": 1, "combined_score": 0.0,
+        "flags": {"input": {"cache": "v2", "in_ch": 4, "grad_idx": list(grad), "clahe_mods": []}},
+    }, p)
+    return p
+
+
+def test_v2_npz_cache_space_and_native_nifti(tmp_path, v2_cache, small_model, monkeypatch):
+    monkeypatch.setattr(B, "PATCH_SIZE", (32, 32, 32))
+    argv = [
+        "--ckpt", str(_v2_ckpt(tmp_path)), "--splits", str(v2_cache["splits"]),
+        "--data-dir", str(v2_cache["base"]), "--out-dir", str(tmp_path / "o"),
+        "--nifti-dir", str(tmp_path / "n"), "--device", "cpu",
+    ]
+    assert infer.main(argv) == 0
+    i = v2_cache["val_ids"][0]
+    c = pp.load_case(v2_cache["base"] / f"{i}.pt")
+    a = np.load(tmp_path / "o" / f"{i}.npz")
+    assert np.array_equal(a["gt"], c["label"].numpy()) and a["pred_post"].shape == tuple(c["label"].shape)
+    nii = nib.load(tmp_path / "n" / f"{i}.nii.gz")
+    assert nii.shape == tuple(c["meta"]["orig_shape"]) and np.allclose(nii.affine, c["meta"]["affine_native"])
+    assert np.array_equal(np.asarray(nii.dataobj), pp.to_native(a["pred_post"], c["meta"]))
+    assert json.loads((tmp_path / "o" / "meta.json").read_text())["input_spec"]["grad_idx"] == [2, 0]
+
+
+def test_v2_unlabeled_case_nifti_only(tmp_path, v2_cache, small_model, monkeypatch):  # Review Focus 1
+    monkeypatch.setattr(B, "PATCH_SIZE", (32, 32, 32))
+    uid = v2_cache["unlabeled_id"]
+    splits = tmp_path / "unlab_splits.json"
+    splits.write_text(json.dumps({"train_ids": v2_cache["train_ids"], "val_ids": [uid]}))
+    ckpt = _v2_ckpt(tmp_path)
+
+    out1, nii_dir = tmp_path / "o1", tmp_path / "n1"
+    argv1 = [
+        "--ckpt", str(ckpt), "--splits", str(splits), "--data-dir", str(v2_cache["base"]),
+        "--out-dir", str(out1), "--nifti-dir", str(nii_dir), "--device", "cpu",
+    ]
+    assert infer.main(argv1) == 0
+    assert (nii_dir / f"{uid}.nii.gz").exists()
+    assert not (out1 / f"{uid}.npz").exists()
+    meta1 = json.loads((out1 / "meta.json").read_text())
+    assert meta1["unlabeled"] == [uid]
+
+    out2 = tmp_path / "o2"
+    argv2 = [
+        "--ckpt", str(ckpt), "--splits", str(splits), "--data-dir", str(v2_cache["base"]),
+        "--out-dir", str(out2), "--device", "cpu",
+    ]
+    infer.main(argv2)
+    meta2 = json.loads((out2 / "meta.json").read_text())
+    assert "no label" in meta2["failed"][0]["error"]
+
+
+def test_infer_module_imports_from_evals_dir(tmp_path):  # Review Focus 3
+    r = subprocess.run(
+        [sys.executable, "-m", "src.infer", "--help"],
+        cwd=infer.REPO / "Evals",
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+    )
+    assert r.returncode == 0, r.stderr
