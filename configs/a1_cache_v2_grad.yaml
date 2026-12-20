@@ -1,0 +1,9 @@
+# ADR-001 arm A1; run from the repo root: `python -m src.train --config configs/a1_cache_v2_grad.yaml`; epoch budget is the user's call
+cache: v2
+grad_channels: t2f,t1c
+data_dir: /content/drive/MyDrive/cache_v2/base
+stage_local: true
+stage_dir: /content/cache_v2/base
+splits_file: configs/splits.json
+output_dir: /content/drive/MyDrive/brats_runs/a1_cache_v2_grad
+epochs: 120

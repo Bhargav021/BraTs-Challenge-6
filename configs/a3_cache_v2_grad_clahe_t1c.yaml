@@ -1,0 +1,11 @@
+# ADR-001 arm A3; run from the repo root: `python -m src.train --config configs/a3_cache_v2_grad_clahe_t1c.yaml`; epoch budget is the user's call
+cache: v2
+grad_channels: t2f,t1c
+clahe_dir: /content/drive/MyDrive/cache_v2/clahe
+clahe_mods: t1c
+data_dir: /content/drive/MyDrive/cache_v2/base
+stage_local: true
+stage_dir: /content/cache_v2/base
+splits_file: configs/splits.json
+output_dir: /content/drive/MyDrive/brats_runs/a3_cache_v2_grad_clahe_t1c
+epochs: 120

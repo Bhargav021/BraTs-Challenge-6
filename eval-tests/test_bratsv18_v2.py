@@ -1,6 +1,9 @@
 import json
 import math
+import os
+import shlex
 import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -8,7 +11,7 @@ import pytest
 import torch
 
 from src.data import preprocess as pp
-from test_bratsv18 import _populate_synthetic_dataset, brats_mod  # noqa: F401
+from test_bratsv18 import REPO_ROOT, _populate_synthetic_dataset, _subprocess_env, brats_mod  # noqa: F401
 
 
 def _v2_argv(v2_cache, tmp_path, *extra):
@@ -362,3 +365,134 @@ def test_write_run_config(brats_mod, tmp_path):
     j = json.loads(Path(brats_mod._write_run_config(a, str(tmp_path))).read_text())
     assert {"argv", "args", "git_sha", "script_sha256", "input_spec", "started_at"} <= set(j)
     assert j["input_spec"] == brats_mod.input_spec()
+
+
+@pytest.mark.parametrize("cfg,spec", [
+    ("a0_cache_v2.yaml", {"cache": "v2", "in_ch": 4, "grad_idx": [], "clahe_mods": []}),
+    ("a1_cache_v2_grad.yaml", {"cache": "v2", "in_ch": 4, "grad_idx": [2, 0], "clahe_mods": []}),
+    ("a3_cache_v2_grad_clahe_t1c.yaml", {"cache": "v2", "in_ch": 5, "grad_idx": [2, 0], "clahe_mods": ["t1c"]}),
+])
+def test_arm_configs_resolve(brats_mod, monkeypatch, cfg, spec):
+    monkeypatch.chdir(REPO_ROOT)
+    brats_mod._apply_cli_config(brats_mod.parse_args(["--config", f"configs/{cfg}"]))
+    assert brats_mod.input_spec() == spec
+
+
+ARMS = {"A0": [], "A1": ["--grad-channels", "t2f,t1c"], "A3": ["--grad-channels", "t2f,t1c", "--clahe-mods", "t1c"]}
+
+
+@pytest.mark.parametrize("arm", ARMS)
+def test_e2e_v2_arm_subprocess(tmp_path, v2_cache, arm):
+    out, stage = tmp_path / "out", tmp_path / "stage" / "base"
+    argv = [
+        "--cache", "v2", "--data-dir", str(v2_cache["base"]), "--splits-file", str(v2_cache["splits"]),
+        "--output-dir", str(out), "--epochs", "2", "--batch-size", "1", "--accum-steps", "1", "--num-workers", "0",
+        "--patches-per-scan-train", "1", "--patches-per-scan-val", "1", "--hd95-interval", "1",
+        "--prob-map-interval", "1", "--snapshot-every", "1", "--calibrate-l4", "--stage-local",
+        "--stage-dir", str(stage), "--no-resume", *ARMS[arm],
+    ]
+    if arm == "A3":
+        argv += ["--clahe-dir", str(v2_cache["clahe"])]
+    runner = (
+        "import sys, torch, Bratsv18 as b; "
+        "b.DEVICE = torch.device('cpu'); "
+        "b.PATCH_SIZE = (32, 32, 32); "
+        "b.INIT_FILTERS = 8; "
+        "b.main(sys.argv[1:])"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", runner, *argv],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        env=_subprocess_env(tmp_path),
+        timeout=180,
+    )
+    assert res.returncode == 0, res.stderr[-3000:]
+    for tok in ("[load err]", "[getitem err]", "[ProbMap]", "[VIZ] Case", "[VIZ] Curve", "[FULL-VAL] BraTS-PED", "Traceback"):
+        assert tok not in res.stdout + res.stderr
+    assert "[EPOCH-SUMMARY] ep=2/2" in (out / "train.log").read_text()
+    spec = json.loads((out / "run_config.json").read_text())["input_spec"]
+    assert torch.load(out / "best_brats_v18.pt", weights_only=False)["flags"]["input"] == spec
+    assert sorted(p.name for p in (out / "snapshots").glob("*.pt")) == ["ep001.pt", "ep002.pt"]
+    assert json.loads((out / "status_v18.json").read_text())["status"] == "completed"
+    if arm == "A3":
+        assert sorted(p.name for p in (tmp_path / "stage" / "clahe").glob("*.pt")) == \
+               sorted(f"{i}.pt" for i in v2_cache["train_ids"] + v2_cache["val_ids"])
+
+
+def test_src_train_help_lists_trainer_flags():
+    r = subprocess.run([sys.executable, "-m", "src.train", "--help"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "--config" in r.stdout and "--cache" in r.stdout and "--grad-channels" in r.stdout
+
+
+def test_src_train_forwards_argv_to_trainer_validation():
+    r = subprocess.run([sys.executable, "-m", "src.train", "--grad-channels", "t2f"], cwd=REPO_ROOT,
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode != 0 and "--cache v2" in r.stderr
+
+
+def test_src_train_dataset_classes_are_picklable_under_spawn():
+    code = "import src.train, Bratsv18, pickle; assert Bratsv18.CacheV2Dataset.__module__ == 'Bratsv18'; pickle.dumps(Bratsv18.CacheV2Dataset)"
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+
+
+def test_build_resume_command_forwards_v2_flags_and_config(brats_mod, v2_cache, tmp_path):
+    cfg = tmp_path / "arm.yaml"
+    cfg.write_text("cache: v2\n")
+    out = tmp_path / "out"
+    args = brats_mod.parse_args([
+        "--config", str(cfg),
+        "--data-dir", str(v2_cache["base"]),
+        "--output-dir", str(out),
+        "--splits-file", str(v2_cache["splits"]),
+        "--cache", "v2",
+        "--clahe-dir", str(v2_cache["clahe"]),
+        "--clahe-mods", "t1c",
+        "--grad-channels", "t2f,t1c",
+        "--snapshot-every", "3",
+    ])
+    brats_mod._apply_cli_config(args)
+    cmd = brats_mod.build_resume_command(args)
+    assert cmd.startswith("python -m src.train ")
+    for tok in (
+        f"--config {shlex.quote(str(cfg))}",
+        "--cache v2",
+        f"--clahe-dir {shlex.quote(str(v2_cache['clahe']))}",
+        "--clahe-mods t1c",
+        "--grad-channels t2f,t1c",
+        "--snapshot-every 3",
+    ):
+        assert tok in cmd
+
+
+@pytest.mark.skipif(not os.environ.get("BRATS_REAL_CACHE"), reason="set BRATS_REAL_CACHE=<cache_v2 root>")
+def test_real_cache_v2_smoke(brats_mod, monkeypatch):
+    root = Path(os.environ["BRATS_REAL_CACHE"])
+    splits = json.loads((REPO_ROOT / "configs/splits.json").read_text())
+    train_f = [str(root / "base" / f"{i}.pt") for i in splits["train_ids"][:2]]
+    val_f = [str(root / "base" / f"{i}.pt") for i in splits["val_ids"][:1]]
+    for k, v in dict(
+        CACHE_VERSION="v2", IN_CHANNELS=4, CLAHE_MODS=(), CLAHE_DIR=None, GRAD_IDX=(2, 0),
+        PATCH_SIZE=(128, 128, 128), INIT_FILTERS=8, DEVICE=torch.device("cpu"),
+    ).items():
+        monkeypatch.setattr(brats_mod, k, v)
+    tds = brats_mod.CacheV2Dataset(train_f, (128, 128, 128), 1, True, 2.0, num_workers=0)
+    vds = brats_mod.CacheV2Dataset(val_f, (128, 128, 128), 1, False, 1.0, num_workers=0)
+    x, y = next(iter(torch.utils.data.DataLoader(tds, batch_size=1, num_workers=0)))
+    model = brats_mod.UNet3D(in_ch=4, f=8, use_sigmoid=True, grad_idx=(2, 0))
+    crit = brats_mod.SegLoss(True)
+    outs, _ = model(x, lbl=y)
+    loss = crit(outs, y)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+    vol, gt, _ = vds.volume(val_f[0])
+    crop_shape = tuple(torch.load(val_f[0], map_location="cpu", weights_only=False)["image"].shape[1:])
+    assert tuple(vol.shape[1:]) == crop_shape and tuple(gt.shape) == crop_shape
+    pm = brats_mod.sliding_window_inference(model, vol, patch_size=(128, 128, 128), overlap=0.5, device=torch.device("cpu"))
+    assert tuple(pm.shape[1:]) == crop_shape
+    hd = brats_mod.validate_hd95(model, val_f, torch.device("cpu"), n=1, epoch=1, dataset_cache=vds)
+    assert math.isfinite(hd["combined_score"])

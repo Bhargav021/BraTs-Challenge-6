@@ -3099,9 +3099,21 @@ def stage_files_locally(files, stage_dir) -> list[str]:
 
 
 def build_resume_command(args, data_dir=None) -> str:
-    script = os.path.basename(__file__)
     orig_data_dir = data_dir if data_dir is not None else getattr(args, "data_dir", DATA_DIR)
-    parts = ["python3", shlex.quote(script), "--data-dir", shlex.quote(orig_data_dir)]
+    parts = ["python", "-m", "src.train"]
+    if getattr(args, "config", None):
+        parts.extend(["--config", shlex.quote(args.config)])
+    if getattr(args, "cache", "v1") != "v1":
+        parts.extend(["--cache", str(args.cache)])
+    if getattr(args, "clahe_dir", None):
+        parts.extend(["--clahe-dir", shlex.quote(args.clahe_dir)])
+    if getattr(args, "clahe_mods", ""):
+        parts.extend(["--clahe-mods", shlex.quote(args.clahe_mods)])
+    if getattr(args, "grad_channels", ""):
+        parts.extend(["--grad-channels", shlex.quote(args.grad_channels)])
+    if getattr(args, "snapshot_every", 5) != 5:
+        parts.extend(["--snapshot-every", str(args.snapshot_every)])
+    parts.extend(["--data-dir", shlex.quote(orig_data_dir)])
     if getattr(args, "output_dir", None):
         parts.extend(["--output-dir", shlex.quote(args.output_dir)])
     if getattr(args, "local_ckpt_dir", None):
@@ -4071,7 +4083,7 @@ def _write_run_config(args, out_dir: str) -> str:
 
 def main(argv=None):
     global EPOCHS, PATCHES_PER_SCAN_TRAIN, PATCHES_PER_SCAN_VAL, CACHE_SIZE_GB
-    global INIT_FILTERS, STAGE1_EPOCHS, WARMUP_EPOCHS, AUX_WARMUP_EPOCHS
+    global INIT_FILTERS, STAGE1_EPOCHS, WARMUP_EPOCHS, AUX_WARMUP_EPOCHS, CLAHE_DIR
 
     _install_sigterm_handler()
 
@@ -4137,6 +4149,11 @@ def main(argv=None):
     print(f"  Train={len(train_f)}  Val={len(val_f)}  (INIT_FILTERS={INIT_FILTERS}, BATCH_SIZE={BATCH_SIZE}, ACCUM_STEPS={ACCUM_STEPS})")
 
     if args.stage_local:
+        if CLAHE_MODS:
+            clahe_src = [_clahe_path(p) for p in train_f + val_f]
+            clahe_stage = os.path.join(os.path.dirname(os.path.normpath(STAGE_DIR)), "clahe")
+            stage_files_locally(clahe_src, clahe_stage)
+            CLAHE_DIR = clahe_stage
         n_train = len(train_f)
         staged = stage_files_locally(train_f + val_f, STAGE_DIR)
         train_f = staged[:n_train]
