@@ -558,7 +558,7 @@ def test_early_stopping_triggers_when_patience_reached(brats_mod, tmp_path, monk
     status_obj = json.loads(Path(brats_mod.STATUS_PATH).read_text(encoding="utf-8"))
     assert status_obj["status"] == "completed"
     assert status_obj["reason"] == "early_stopping"
-    assert status_obj["epoch"] == 2
+    assert status_obj["epoch"] == 3  # epoch 1 is now always best (score-only selection, FINDINGS 6.5), so patience 2 stops at epoch 3
 
 
 def test_slow_epoch_a100_switch_alert_and_clean_exit(tmp_path):

@@ -1,11 +1,14 @@
 import json
 import math
+import signal
+import sys
+from pathlib import Path
 
 import pytest
 import torch
 
 from src.data import preprocess as pp
-from test_bratsv18 import brats_mod  # noqa: F401
+from test_bratsv18 import _populate_synthetic_dataset, brats_mod  # noqa: F401
 
 
 def _v2_argv(v2_cache, tmp_path, *extra):
@@ -289,3 +292,73 @@ def test_run_training_v2_one_epoch_all_readers(brats_mod, v2_cache, monkeypatch,
     assert "[FULL-VAL] n=2" in out
     rows = [json.loads(l) for l in open(brats_mod.METRICS_PATH)]
     assert len(rows) == 1 and math.isfinite(rows[0]["combined_score"])
+
+
+def _v1_run(brats_mod, tmp_path, monkeypatch, epochs=1):
+    files = [str(p) for p in _populate_synthetic_dataset(tmp_path / "scans", n_valid=4, include_skull_stripped=False)]
+    monkeypatch.setattr(brats_mod, "EPOCHS", epochs)
+    brats_mod.run_training(files[:3], files[3:])
+
+
+def test_best_saved_by_score_when_floor_fails(brats_mod, tmp_path, monkeypatch):
+    monkeypatch.setattr(brats_mod, "floor_ok", lambda *a, **k: False)
+    monkeypatch.setattr(brats_mod, "combined_score", lambda *a, **k: 0.25)
+    _v1_run(brats_mod, tmp_path, monkeypatch, epochs=2)
+    ck = torch.load(brats_mod.MODEL_SAVE_PATH, weights_only=False)
+    assert ck["combined_score"] == 0.25 and ck["floor_ok"] is False
+    assert json.loads(Path(brats_mod.STATUS_PATH).read_text())["best_score"] == 0.25
+
+
+@pytest.mark.parametrize("every,want", [(1, ["ep001.pt", "ep002.pt"]), (0, [])])
+def test_snapshots_every_n(brats_mod, tmp_path, monkeypatch, every, want):
+    monkeypatch.setattr(brats_mod, "SNAPSHOT_EVERY", every)
+    _v1_run(brats_mod, tmp_path, monkeypatch, epochs=2)
+    d = Path(brats_mod.MODEL_SAVE_PATH).parent / "snapshots"
+    assert sorted(p.name for p in d.glob("*.pt")) == want
+    for p in d.glob("*.pt"):
+        s = torch.load(p, weights_only=False)
+        assert set(s) == {"model", "epoch", "combined_score", "floor_ok", "flags"}
+        assert s["flags"]["input"] == brats_mod.input_spec()
+
+
+@pytest.mark.parametrize("exc,status", [(KeyboardInterrupt, "killed"), (SystemExit, "killed"), (RuntimeError, "failed")])
+def test_status_written_on_any_exit(brats_mod, tmp_path, monkeypatch, exc, status):
+    monkeypatch.setattr(brats_mod, "train_epoch", lambda *a, **k: (_ for _ in ()).throw(exc("boom")))
+    with pytest.raises(exc):
+        _v1_run(brats_mod, tmp_path, monkeypatch, epochs=1)
+    st = json.loads(Path(brats_mod.STATUS_PATH).read_text())
+    assert st["status"] == status and "ended_at" in st and exc.__name__ in st["error"]
+
+
+def test_first_epoch_always_writes_best(brats_mod, tmp_path, monkeypatch):
+    monkeypatch.setattr(brats_mod, "combined_score", lambda *a, **k: 0.0)
+    _v1_run(brats_mod, tmp_path, monkeypatch, epochs=1)
+    assert Path(brats_mod.MODEL_SAVE_PATH).exists()
+    assert torch.load(brats_mod.MODEL_SAVE_PATH, weights_only=False)["combined_score"] == 0.0
+
+
+def test_sigterm_handler_exits_143(brats_mod):
+    old = signal.getsignal(signal.SIGTERM)
+    try:
+        brats_mod._install_sigterm_handler()
+        with pytest.raises(SystemExit) as e:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        assert e.value.code == 143
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+def test_tee_output_writes_log(brats_mod, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+    brats_mod._tee_output(str(tmp_path / "train.log"))
+    print("hello-tee")
+    sys.stdout.flush()
+    assert "hello-tee" in (tmp_path / "train.log").read_text()
+
+
+def test_write_run_config(brats_mod, tmp_path):
+    a = brats_mod.parse_args(["--output-dir", str(tmp_path)])
+    j = json.loads(Path(brats_mod._write_run_config(a, str(tmp_path))).read_text())
+    assert {"argv", "args", "git_sha", "script_sha256", "input_spec", "started_at"} <= set(j)
+    assert j["input_spec"] == brats_mod.input_spec()

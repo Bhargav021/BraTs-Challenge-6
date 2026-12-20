@@ -244,7 +244,7 @@ v13 FIXES (on top of all v12 fixes):
 """
 
 # ─── stdlib / third-party ────────────────────────────────────────────────────
-import argparse, gc, json as _json, math, os, glob, random, shlex, sys, time, warnings
+import argparse, gc, hashlib, json as _json, math, os, glob, random, shlex, signal, subprocess, sys, time, warnings
 import shutil as _shutil, tempfile as _tempfile
 from datetime import datetime, timezone
 from collections import OrderedDict, defaultdict
@@ -3255,7 +3255,7 @@ def run_training(train_f, val_f, flags=None, args=None):
     lr_lambdas = [lrf_main, lrf_aux] if len(opt.param_groups) > 1 else [lrf_main]
     sched=optim.lr_scheduler.LambdaLR(opt, lr_lambdas)
     crit=SegLoss(USE_SIGMOID_HEADS).to(DEVICE); scaler=_make_grad_scaler(DEVICE)
-    start=1; best_score=0.; best_pd=0.; best_wt=0.; best_tc=0.; best_prec=0.
+    start=1; best_score=-1.0; best_pd=0.; best_wt=0.; best_tc=0.; best_prec=0.
     pat=0; plt_cnt=0; prw=0.; prev_raw=None; prev_post=None; history=[]; last_hd95=None
     last_full_val_ep = start - 1
     gn_ema_state={'ema': 1.0, 'seeded': False}   # [V13-2] persists across epochs
@@ -3428,10 +3428,10 @@ def run_training(train_f, val_f, flags=None, args=None):
                     if max(0., drv_pwpr) > best_prec:
                         best_prec = max(0., drv_pwpr)
                         print(f"  New best WT prec (full-vol): {best_prec:.4f}")
-                    if fok and cs > best_score:
+                    if cs > best_score:
                         best_score = cs; best_pd = drv_pd; best_wt = drv_pw; best_tc = drv_pt; pat = 0
                         payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
-                                   'wt_recall': drv_pwr, 'c1_dice': drv_pc1, 'c3_dice': drv_pc3, 'flags': flags_cur}
+                                   'floor_ok': bool(fok), 'wt_recall': drv_pwr, 'c1_dice': drv_pc1, 'c3_dice': drv_pc3, 'flags': flags_cur}
                         local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
                         try:
                             if os.path.realpath(os.path.dirname(local_best)) != os.path.realpath(os.path.dirname(MODEL_SAVE_PATH)):
@@ -3444,8 +3444,8 @@ def run_training(train_f, val_f, flags=None, args=None):
                         print(f"  ✓ Best Full-Vol Score={best_score:.4f}  WT_rec={drv_pwr:.4f}  c1={drv_pc1:.4f}  c3={drv_pc3:.4f}")
                     else:
                         pat += elapsed_eps
-                        if not fok:
-                            print(f"  Floor not met (full-vol WT_rec={drv_pwr:.3f} c1={drv_pc1:.3f})")
+                    if not fok:
+                        print(f"  Floor not met (full-vol WT_rec={drv_pwr:.3f} c1={drv_pc1:.3f})")
             else:
                 if max(0., rw) > prw + LR_PLATEAU_MIN_DELTA:
                     prw = max(0., rw); plt_cnt = 0
@@ -3461,10 +3461,10 @@ def run_training(train_f, val_f, flags=None, args=None):
                 if max(0., pwpr) > best_prec:
                     best_prec = max(0., pwpr); print(f"  New best WT prec: {best_prec:.4f}")
 
-                if fok and cs > best_score:
+                if cs > best_score:
                     best_score = cs; best_pd = post_m['dice']; best_wt = pw; best_tc = pt; pat = 0
                     payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
-                               'wt_recall': pwr, 'c1_dice': pc1, 'c3_dice': pc3, 'flags': flags_cur}
+                               'floor_ok': bool(fok), 'wt_recall': pwr, 'c1_dice': pc1, 'c3_dice': pc3, 'flags': flags_cur}
                     local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
                     try:
                         if os.path.realpath(os.path.dirname(local_best)) != os.path.realpath(os.path.dirname(MODEL_SAVE_PATH)):
@@ -3477,7 +3477,15 @@ def run_training(train_f, val_f, flags=None, args=None):
                     print(f"  ✓ Best Score={best_score:.4f}  WT_rec={pwr:.4f}  c1={pc1:.4f}  c3/ET={pc3:.4f}")
                 else:
                     pat += 1
-                    if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f})")
+                if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f})")
+
+            if SNAPSHOT_EVERY > 0 and (epoch % SNAPSHOT_EVERY == 0 or epoch == EPOCHS):
+                snap_path = os.path.join(os.path.dirname(MODEL_SAVE_PATH) or '.', "snapshots", f"ep{epoch:03d}.pt")
+                try:
+                    _safe_save({"model": model.state_dict(), "epoch": epoch, "combined_score": float(cs),
+                                "floor_ok": bool(fok), "flags": flags_cur}, snap_path)
+                except Exception as e:
+                    print(f"  [WARN] snapshot ep{epoch:03d}: {e}")
 
             if PROB_MAP_INTERVAL > 0 and epoch % PROB_MAP_INTERVAL == 0:
                 save_prob_maps(model, val_f, epoch, DEVICE)
@@ -3616,14 +3624,14 @@ def run_training(train_f, val_f, flags=None, args=None):
             last_epoch_seconds=round(last_epoch_seconds, 3),
             reason=completion_reason,
         )
-    except Exception as exc:
+    except BaseException as exc:
         _write_status(
-            "failed",
+            "killed" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed",
             ended_at=_utc_now_iso(),
             epoch=last_ep,
             best_score=best_score,
             last_epoch_seconds=round(last_epoch_seconds, 3),
-            error=str(exc),
+            error=f"{type(exc).__name__}: {exc}",
         )
         raise
 
@@ -3990,9 +3998,82 @@ def verify_scan_encoding(sample_path: str) -> None:
     )
 
 
+def _install_sigterm_handler() -> None:
+    signal.signal(signal.SIGTERM, lambda _s, _f: sys.exit(143))
+
+
+class _TeeStream:
+    def __init__(self, stream, log_file):
+        self._s = stream
+        self._log = log_file
+
+    def write(self, data):
+        n = self._s.write(data)
+        self._log.write(data)
+        if "\n" in data:
+            self._s.flush()
+            self._log.flush()
+        return n
+
+    def flush(self):
+        self._s.flush()
+        self._log.flush()
+
+    def isatty(self):
+        return getattr(self._s, "isatty", lambda: False)()
+
+    @property
+    def encoding(self):
+        return getattr(self._s, "encoding", "utf-8")
+
+    def reconfigure(self, *args, **kwargs):
+        if hasattr(self._s, "reconfigure"):
+            self._s.reconfigure(*args, **kwargs)
+
+    def fileno(self):
+        if hasattr(self._s, "fileno"):
+            return self._s.fileno()
+        raise OSError("underlying stream has no fileno")
+
+
+def _tee_output(path: str) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    log_f = open(path, "a", buffering=1, encoding="utf-8")
+    sys.stdout = _TeeStream(sys.stdout, log_f)
+    sys.stderr = _TeeStream(sys.stderr, log_f)
+
+
+def _write_run_config(args, out_dir: str) -> str:
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, "run_config.json")
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            capture_output=True, text=True, timeout=5,
+        )
+        git_sha = res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+    except Exception:
+        git_sha = None
+    with open(os.path.abspath(__file__), "rb") as f:
+        script_sha256 = hashlib.sha256(f.read()).hexdigest()
+    payload = {
+        "argv": list(sys.argv),
+        "args": dict(vars(args)),
+        "git_sha": git_sha,
+        "script_sha256": script_sha256,
+        "input_spec": input_spec(),
+        "started_at": _utc_now_iso(),
+    }
+    _atomic_write_json(path, payload)
+    return path
+
+
 def main(argv=None):
     global EPOCHS, PATCHES_PER_SCAN_TRAIN, PATCHES_PER_SCAN_VAL, CACHE_SIZE_GB
     global INIT_FILTERS, STAGE1_EPOCHS, WARMUP_EPOCHS, AUX_WARMUP_EPOCHS
+
+    _install_sigterm_handler()
 
     for _stream in (sys.stdout, sys.stderr):
         try:
@@ -4009,6 +4090,9 @@ def main(argv=None):
         sys.exit(2)
 
     _apply_cli_config(args)
+    if args.output_dir:
+        _tee_output(os.path.join(args.output_dir, "train.log"))
+        _write_run_config(args, args.output_dir)
 
     if args.alignment_check_only:
         run_alignment_self_check()
