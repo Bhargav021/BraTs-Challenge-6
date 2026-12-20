@@ -190,8 +190,13 @@ def test_cache_v2_dataset_patch_normalized_float32(brats_mod, v2_cache, monkeypa
 def test_cache_v2_dataset_rejects_unlabeled_case(brats_mod, v2_cache, monkeypatch):  # Review Focus 1
     v2on(brats_mod, monkeypatch, v2_cache)
     p = str(v2_cache["base"] / f"{v2_cache['unlabeled_id']}.pt")
+    ds = brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, True, 0.5)
     with pytest.raises(ValueError, match="no label"):
-        brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, True, 0.5)._read(p)
+        ds._read(p)
+    with pytest.raises(ValueError, match="no label"):
+        ds[0]
+    with pytest.raises(ValueError, match="no label"):
+        ds.volume(p)
 
 
 def test_cache_v2_dataset_clahe_t1c_has_5_channels(brats_mod, v2_cache, monkeypatch):
@@ -199,6 +204,23 @@ def test_cache_v2_dataset_clahe_t1c_has_5_channels(brats_mod, v2_cache, monkeypa
     p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
     ip, _ = brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, False, 0.5)[0]
     assert ip.shape[0] == 5
+
+
+def test_cache_v2_dataset_clahe_with_spawn_worker(brats_mod, v2_cache, monkeypatch):
+    v2on(brats_mod, monkeypatch, v2_cache, clahe=("t1c",))
+    p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
+    ds = brats_mod.CacheV2Dataset([p], (32, 32, 32), 1, False, 0.5, num_workers=1)
+    ld = torch.utils.data.DataLoader(ds, batch_size=1, num_workers=1, persistent_workers=True)
+    it = None
+    try:
+        it = iter(ld)
+        x, y = next(it)
+    finally:
+        if it is not None and hasattr(it, "_shutdown_workers"):
+            it._shutdown_workers()
+        del it, ld
+    assert x.shape == (1, 5, 32, 32, 32)
+    assert y.shape == (1, 32, 32, 32)
 
 
 def test_cache_v2_dataset_rejects_missing_clahe_mod_in_sidecar(brats_mod, v2_cache, monkeypatch):

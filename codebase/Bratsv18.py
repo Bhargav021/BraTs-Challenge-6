@@ -822,13 +822,19 @@ def _safe_cache_limit(req_gb, num_workers=1):
         print(f"  [CacheRAM] per-worker limit={lim:.1f} GB (num_workers={num_workers})")
     return lim
 
-def _clahe_path(path) -> "str | None":
-    return os.path.join(CLAHE_DIR, os.path.basename(path)) if CLAHE_MODS else None
+def _clahe_path(path, clahe_dir=None, clahe_mods=None) -> "str | None":
+    if clahe_mods is None:
+        clahe_mods = CLAHE_MODS
+    if clahe_dir is None:
+        clahe_dir = CLAHE_DIR
+    return os.path.join(clahe_dir, os.path.basename(path)) if clahe_mods else None
 
 
-def _v2_case(path) -> dict:
+def _v2_case(path, clahe_dir=None, clahe_mods=None) -> dict:
+    if clahe_mods is None:
+        clahe_mods = CLAHE_MODS
     try:
-        c = load_case(path, _clahe_path(path), list(CLAHE_MODS) or None)
+        c = load_case(path, _clahe_path(path, clahe_dir=clahe_dir, clahe_mods=clahe_mods), list(clahe_mods) or None)
         meta = c["meta"]
         ver_layout = (meta["version"], meta["layout"])
     except KeyError as e:
@@ -855,6 +861,8 @@ def load_volume(path):
 
 
 class ImprovedBraTSDataset(Dataset):
+    _fatal_errors = ()
+
     def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0, num_workers=1):
         self.files=files; self.psize=patch_size; self.pps=patches_per_scan
         self.is_train=is_training
@@ -923,6 +931,8 @@ class ImprovedBraTSDataset(Dataset):
             self._stats[wid, 3] = self.cache_bytes
             self._stats[wid, 4] = len(self.cache)
             return img16.float(), lbl8.long()
+        except self._fatal_errors:
+            raise
         except Exception as e: print(f"[load err] {path}: {e}"); return None
     def _post(self, ip, path, train):
         return self.aug(ip) if train else ip
@@ -1008,9 +1018,10 @@ class ImprovedBraTSDataset(Dataset):
         return img,lbl
     def __getitem__(self, idx):
         path=self.files[idx//self.pps]
+        n_ch = getattr(self, "_in_channels", IN_CHANNELS)
         try:
             d=self._load(path)
-            if d is None: return torch.zeros(IN_CHANNELS,*self.psize),torch.zeros(self.psize,dtype=torch.long)
+            if d is None: return torch.zeros(n_ch,*self.psize),torch.zeros(self.psize,dtype=torch.long)
             img,lbl=d
             if self.is_train: ip,lp=self._sample(img,lbl); ip,lp=self._aug(ip,lp); ip=self._post(ip,path,True)
             else:
@@ -1037,22 +1048,30 @@ class ImprovedBraTSDataset(Dataset):
                 ip,lp=self._ext(img,lbl,d0,h0,w0)
                 ip=self._post(ip,path,False)
             return ip,lp
+        except self._fatal_errors:
+            raise
         except Exception as e:
             print(f"[getitem err]: {e}")
-            return torch.zeros(IN_CHANNELS,*self.psize),torch.zeros(self.psize,dtype=torch.long)
+            return torch.zeros(n_ch,*self.psize),torch.zeros(self.psize,dtype=torch.long)
 
 
 class CacheV2Dataset(ImprovedBraTSDataset):
+    _fatal_errors = (ValueError, FileNotFoundError)
+
     def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0, num_workers=1):
         self.stats = {}
-        if CLAHE_MODS and files:
-            c = torch.load(_clahe_path(files[0]), map_location='cpu', mmap=True, weights_only=False)
-            if bad := [m for m in CLAHE_MODS if m not in c["mods"]]:
+        self._clahe_dir = CLAHE_DIR
+        self._clahe_mods = tuple(CLAHE_MODS)
+        self._in_channels = IN_CHANNELS
+        if self._clahe_mods and files:
+            c = torch.load(_clahe_path(files[0], clahe_dir=self._clahe_dir, clahe_mods=self._clahe_mods),
+                           map_location='cpu', mmap=True, weights_only=False)
+            if bad := [m for m in self._clahe_mods if m not in c["mods"]]:
                 raise ValueError(f"--clahe-mods {bad} not in sidecar mods {list(c['mods'])}")
         super().__init__(files, patch_size, patches_per_scan, is_training, max_cache_gb, num_workers)
 
     def _read(self, path):
-        c = _v2_case(path)
+        c = _v2_case(path, clahe_dir=self._clahe_dir, clahe_mods=self._clahe_mods)
         if c["label"] is None:
             raise ValueError(f"{path}: cache v2 case has no label")
         self.stats[path] = c["stats"]
