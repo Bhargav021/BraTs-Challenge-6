@@ -1,12 +1,16 @@
 # B0 baseline (D-014) on Kaggle 2xT4: DDP, one process per GPU, started by scripts/kaggle/kaggle_train.py as
 # `torchrun --standalone --nproc_per_node=2 -m src.train --config configs/b0_kaggle.yaml --data-dir <cache>`.
-# Same arm as configs/b0.yaml: effective batch 1 patch x 1 accum x 2 GPUs = 2 (nnU-Net). Set `epochs` before launch.
+# Same arm as configs/b0.yaml: effective batch 1 patch x 1 accum x 2 GPUs = 2 (nnU-Net).
 recipe: b0
 cache: v2
 data_dir: /kaggle/input/brats-cache-v2-a0
 splits_file: configs/splits.json
 output_dir: /kaggle/working/b0
-epochs: 120
+epochs: 120             # x 440 steps of batch 2 = 52.8k steps ~ 211 nnU-Net epochs; 2512.14648 (PED 2025) trained 200
+full_val_interval: 10   # sliding-window full-volume val (~6 min); final checkpoint is primary (D-014)
+skip_ep1_hd95: true          # epoch-1 full-val (409 s) already exercised by the smoke runs
+patches_per_scan_val: 1      # patch val is log-only under b0 (checkpoint selection uses full-val)
+embed_analysis_every: 0      # v18 embedding/t-SNE audit: never run under b0, no use for it
 batch_size: 1
 accum_steps: 1
 num_workers: 1

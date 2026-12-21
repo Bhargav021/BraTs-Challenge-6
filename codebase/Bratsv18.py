@@ -1025,7 +1025,7 @@ class ImprovedBraTSDataset(Dataset):
         self.max_bytes=int(_safe_cache_limit(max_cache_gb, num_workers=num_workers)*1024**3)
         self.epoch=0; self.strat={}; self.aug=IntensityAugmentation(0.3)
         self.cache=OrderedDict(); self.cache_bytes=0
-        self.spacings={}
+        self.spacings={}; self.locs={}
         self._main_slot = max(1, self.num_workers)
         self._stats=torch.zeros((self._main_slot + 1, 5), dtype=torch.int64)
         try:
@@ -1073,10 +1073,15 @@ class ImprovedBraTSDataset(Dataset):
         img,lbl=self._pad(img,lbl); img=nnunet_normalization(img)
         return img.half(), lbl.to(torch.uint8), spacing
     def _load(self, path):
+        d = self._load_raw(path)
+        return None if d is None else (d[0].float(), d[1].long())
+    def _load_raw(self, path):
+        """Cached (f16 image, u8 label) as stored: callers crop first, then upcast only the patch (2026-12-21: the
+        whole-volume upcast per patch cost the 1-thread worker ~50 ms)."""
         wid = self._worker_slot()
         if path in self.cache:
             self._stats[wid, 0] += 1
-            self.cache.move_to_end(path); img16,lbl8=self.cache[path]; return img16.float(),lbl8.long()
+            self.cache.move_to_end(path); return self.cache[path]
         try:
             img16, lbl8, spacing = self._read(path)
             self.spacings[path] = spacing
@@ -1089,7 +1094,7 @@ class ImprovedBraTSDataset(Dataset):
             self._stats[wid, 1] += 1
             self._stats[wid, 3] = self.cache_bytes
             self._stats[wid, 4] = len(self.cache)
-            return img16.float(), lbl8.long()
+            return img16, lbl8
         except self._fatal_errors:
             raise
         except Exception as e: print(f"[load err] {path}: {e}"); return None
@@ -1122,20 +1127,27 @@ class ImprovedBraTSDataset(Dataset):
             if (lbl[d0:d0+pd,h0:h0+ph,w0:w0+pw]==0).float().mean()>0.95:
                 return self._ext(img,lbl,d0,h0,w0)
         return self._ext(img,lbl,*self._rc(lbl.shape))
-    def _sample_nnunet(self, img, lbl):
+    def _sample_nnunet(self, img, lbl, key=None):
         """b0 (nnU-Net): with p self.fg_frac centre the patch on a random voxel of a class drawn uniformly from
-        the classes present (clamped inside the volume); else a random crop."""
-        present = [c for c in lbl.unique().tolist() if c > 0]
-        if not present or random.random() >= self.fg_frac:
+        the classes present (clamped inside the volume); else a random crop. Class voxel locations are sampled once
+        per case (`key`) as in nnU-Net preprocessing, max(10000, 1%) per class; a whole-volume unique + nonzero on
+        every patch was 55% of the worker's time (2026-12-21)."""
+        locs = self.locs.get(key)
+        if locs is None:
+            locs = {c: v[torch.randperm(len(v))[:max(10000, -(-len(v) // 100))]].to(torch.int16)
+                    for c in range(1, NUM_CLASSES) if len(v := torch.nonzero(lbl == c))}
+            if key is not None:
+                self.locs[key] = locs
+        if not locs or random.random() >= self.fg_frac:
             return self._ext(img, lbl, *self._rc(lbl.shape))
-        vox = torch.nonzero(lbl == random.choice(present))
+        vox = locs[random.choice(list(locs))]
         c = vox[torch.randint(0, vox.shape[0], (1,)).item()].tolist()
         return self._ext(img, lbl, *(min(max(0, ci - p // 2), max(0, n - p)) for ci, p, n in zip(c, self.psize, lbl.shape)))
 
-    def _sample(self, img, lbl):
+    def _sample(self, img, lbl, key=None):
         """v14/v18: 67% guaranteed-FG with small-lesion-safe voxel centering + jitter."""
         if self.recipe == "b0":
-            return self._sample_nnunet(img, lbl)
+            return self._sample_nnunet(img, lbl, key)
         r = random.random()
         if r > self.fg_frac:
             return self._sample_bg(img, lbl) if random.random() < 0.5 \
@@ -1189,12 +1201,14 @@ class ImprovedBraTSDataset(Dataset):
         return img,lbl
     def __getitem__(self, idx):
         path=self.files[idx//self.pps]
-        n_ch = getattr(self, "_in_channels", IN_CHANNELS)
+        n_ch = getattr(self, "_in_channels", IN_CHANNELS) + (self.is_train and self.recipe == "b0")   # + head mask
         try:
-            d=self._load(path)
+            d=self._load_raw(path)
             if d is None: return torch.zeros(n_ch,*self.psize),torch.zeros(self.psize,dtype=torch.long)
             img,lbl=d
-            if self.is_train: ip,lp=self._sample(img,lbl); ip,lp=self._aug(ip,lp); ip=self._post(ip,path,True)
+            if self.is_train:
+                ip,lp=self._sample(img,lbl,key=path); ip,lp=self._aug(ip,lp)
+                ip=self._post(ip.float(),path,True); lp=lp.long()
             else:
                 D,H,W=lbl.shape; pd,ph,pw=self.psize
                 md, mh, mw = max(0, D - pd), max(0, H - ph), max(0, W - pw)
@@ -1217,7 +1231,7 @@ class ImprovedBraTSDataset(Dataset):
                     h0 = int(round(mh * fh)) if mh >= 4 else (mh if ((sub // 2) % 2 == 1) else 0)
                     w0 = int(round(mw * fw)) if mw >= 4 else (mw if ((sub // 4) % 2 == 1) else 0)
                 ip,lp=self._ext(img,lbl,d0,h0,w0)
-                ip=self._post(ip,path,False)
+                ip=self._post(ip.float(),path,False); lp=lp.long()
             return ip,lp
         except self._fatal_errors:
             raise
@@ -1254,6 +1268,8 @@ class CacheV2Dataset(ImprovedBraTSDataset):
     def _post(self, ip, path, train):
         m = ip[-1] > 0.5
         z = normalize(ip[:-1], self.stats[path], m)
+        if train and self.recipe == "b0":   # intensity aug on the GPU batch: batch_intensity_aug needs the head mask
+            return torch.cat([z, m[None].float()])
         return self.aug(z, fg_mask=m) if train else z
 
     def volume(self, path):
@@ -2013,6 +2029,15 @@ def _warp(x, y, A):
     return xw.to(x.dtype), yw.long()
 
 
+BATCH_INTENSITY_AUG = IntensityAugmentation(0.3)   # b0: the v18 worker's transforms and p, on the GPU batch
+
+
+def batch_intensity_aug(x):
+    """b0 train batch (B, C+1, ...) with the head mask last -> (B, C, ...) after the per-sample intensity aug inside
+    the mask. Moved off the 1-thread DataLoader worker (2026-12-21: ~110 ms of its ~680 ms per patch)."""
+    return torch.stack([BATCH_INTENSITY_AUG(s[:-1], fg_mask=s[-1] > 0.5) for s in x])
+
+
 @torch.no_grad()
 def affine_aug(x, y, p_rot=0.2, p_scale=0.2, max_rot=math.pi / 6, scale=(0.7, 1.4)):
     """b0: nnU-Net spatial augmentation on the training device. Per sample: rotation U(-30, 30) deg about each axis with
@@ -2746,7 +2771,7 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 inputs  = inputs.to(device, non_blocking=non_blocking)
                 targets = targets.to(device, non_blocking=non_blocking)
                 if RECIPE == "b0":
-                    inputs, targets = affine_aug(inputs, targets)
+                    inputs, targets = affine_aug(batch_intensity_aug(inputs), targets)
                 with autocast(device_type=device.type, enabled=use_amp):
                     outputs, _ = model(inputs, lbl=targets)   # list of DS logits
                     loss = criterion(outputs, targets) / ACCUM_STEPS
@@ -3537,11 +3562,12 @@ def run_training(train_f, val_f, flags=None, args=None):
 
     print(f"\n  Flags: sigmoid={USE_SIGMOID_HEADS}  et_branch={USE_ET_BRANCH}  "
           f"consistency={USE_CONSISTENCY}  curriculum={USE_ET_CURRICULUM}")
-    print(f"  Hyperparams: LR={INITIAL_LR}  WD={WEIGHT_DECAY}  WARMUP={WARMUP_EPOCHS}  GRAD_CLIP={GRAD_CLIP}  "
-          f"PATCH={PATCH_SIZE}  BATCH={BATCH_SIZE}x{ACCUM_STEPS}accum x{WORLD}rank  INIT_FILTERS={INIT_FILTERS}  "
+    print(f"  Hyperparams: LR={INITIAL_LR}  WD={WEIGHT_DECAY}  WARMUP={0 if RECIPE == 'b0' else WARMUP_EPOCHS}  GRAD_CLIP={GRAD_CLIP}  "
+          f"PATCH={PATCH_SIZE}  BATCH={BATCH_SIZE}x{ACCUM_STEPS}accum x{WORLD}rank  INIT_FILTERS={B0_INIT_FILTERS if RECIPE == 'b0' else INIT_FILTERS}  "
           f"IN_CHANNELS={IN_CHANNELS}  GRAD_IDX={GRAD_IDX}  CLAHE_MODS={CLAHE_MODS}  TTA={USE_TTA}")
     total_cache_lim = _safe_cache_limit(CACHE_SIZE_GB, num_workers=1) / WORLD   # every rank sees the same free RAM
-    val_cache_gb = min(4.0, 0.20 * total_cache_lim)
+    # 39 val cases ~2.1 GB: 0.20 of Kaggle's 9.55 GB/rank (1.9 GB) made the LRU miss every read (b0 smoke 2026-12-21)
+    val_cache_gb = min(4.0, 0.30 * total_cache_lim)
     train_cache_gb = max(0.5, total_cache_lim - val_cache_gb)
     ds_cls = CacheV2Dataset if CACHE_VERSION == "v2" else ImprovedBraTSDataset
     print("  [Train Dataset]")
@@ -3676,7 +3702,7 @@ def run_training(train_f, val_f, flags=None, args=None):
     print(f"  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement")
     print(f"  Floor (informational): WT_recall≥{MIN_WT_RECALL_TO_SAVE}  AND  c1..c4 Dice>{MIN_C1_DICE_TO_SAVE} when present  │  "
           f"ET_LABEL={ET_LABEL}  NET_LABEL={NET_LABEL}  CC_LABEL={CC_LABEL}  ED_LABEL={ED_LABEL}  TC_LABELS={TC_LABELS}")
-    print(f"  CE class weights: {CLS_CE_WEIGHTS}  │  WT_W={WT_LOSS_WEIGHT}  CLS_W={CLS_LOSS_WEIGHT}")
+    print(f"  CE class weights: {'none (nnU-Net)' if RECIPE == 'b0' else CLS_CE_WEIGHTS}  │  WT_W={WT_LOSS_WEIGHT}  CLS_W={CLS_LOSS_WEIGHT}")
 
     last_ep = start - 1
     last_epoch_seconds = 0.0
@@ -4125,7 +4151,7 @@ def run_alignment_self_check():
     )
     assert abs(cs - 0.35) < 1e-6, f'unexpected combined_score {cs}'
 
-    print('  [ALIGN-CHECK v18] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | '
+    print(f'  [ALIGN-CHECK {RECIPE}] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | '
           '0-bg norm | no-hole postprocess | 6-region lesion Dice/NSD | combined_score')
 # ══════════════════════════════════════════════════════════════════════════════
 #  ENTRY POINT
@@ -4244,6 +4270,8 @@ def _apply_cli_config(args):
     if args.cache == "v1":
         if args.clahe_dir or clahe or grad:
             raise ValueError("--clahe-dir/--clahe-mods/--grad-channels need --cache v2")
+        if args.recipe == "b0":   # b0 runs intensity aug on the GPU batch and needs the cache v2 head mask channel
+            raise ValueError("--recipe b0 needs --cache v2")
     else:
         if not args.output_dir:  # the default paths point at the v18 artifacts on Drive
             raise ValueError("--cache v2 needs --output-dir (the default paths would overwrite the v18 artifacts)")
@@ -4556,7 +4584,7 @@ def main(argv=None):
     train_f, val_f = load_or_create_splits(
         all_files, SPLITS_PATH, exclude_ids=exclude_ids, max_scans=args.max_scans, test_size=0.15, seed=42
     )
-    print(f"  Train={len(train_f)}  Val={len(val_f)}  (INIT_FILTERS={INIT_FILTERS}, BATCH_SIZE={BATCH_SIZE}, ACCUM_STEPS={ACCUM_STEPS})")
+    print(f"  Train={len(train_f)}  Val={len(val_f)}  (INIT_FILTERS={B0_INIT_FILTERS if RECIPE == 'b0' else INIT_FILTERS}, BATCH_SIZE={BATCH_SIZE}, ACCUM_STEPS={ACCUM_STEPS})")
 
     if args.stage_local:
         if CLAHE_MODS:

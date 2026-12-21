@@ -205,7 +205,8 @@ if os.environ.get("NAN_RANK") == os.environ.get("RANK"):
         _n[0] += 1
         return _f(self, o, t) * (float("nan") if _n[0] == 2 else 1.0)
     b.SegLoss.forward = _nan_once
-b.main(sys.argv[1:])
+if __name__ == "__main__":   # spawn DataLoader workers re-run this script as __mp_main__ (src/train.py has the same guard)
+    b.main(sys.argv[1:])
 """
 
 
@@ -234,7 +235,9 @@ def test_ddp_main_two_ranks_rank0_owns_logs_and_checkpoints(tmp_path, v2_cache, 
     env_extra = {"NAN_RANK": "1"}
     os.environ.update(env_extra)
     try:
-        res, _ = _torchrun(tmp_path, _runner(tmp_path), *_argv(v2_cache, out, 2, 1, 2, "--recipe", recipe), timeout=300)
+        argv = [a for a in _argv(v2_cache, out, 2, 1, 2, "--recipe", recipe) if a != "--skip-alignment-check"]
+        argv[argv.index("--num-workers") + 1] = "1"   # as on Kaggle: startup self-check, 1 spawn worker per rank
+        res, _ = _torchrun(tmp_path, _runner(tmp_path), *argv, timeout=300)
     finally:
         os.environ.pop("NAN_RANK")
     assert res.returncode == 0, res.stderr[-4000:]

@@ -118,6 +118,43 @@ def test_nnunet_sampler_draws_present_classes_uniformly(b0, monkeypatch):
     assert hits[0] == 0 and all(60 < h < 140 for h in hits[1:]), hits   # ED included; recipe captured at construction
 
 
+
+def test_sampler_keeps_class_locations_per_case(b0, monkeypatch):
+    """nnU-Net samples class voxel locations once per case (max(10000, 1%) per class), not per patch."""
+    monkeypatch.setattr(B, "FG_OVERSAMPLE_FRACTION", 1.0)
+    lbl = torch.zeros(48, 48, 48, dtype=torch.uint8)
+    lbl[:24] = 2                                              # 55,296 NET voxels: capped at 10,000
+    lbl[40:44, 40:44, 40:44] = 3                              # 64 CC voxels: all kept
+    ds = B.ImprovedBraTSDataset([], (8, 8, 8), num_workers=0)
+    img = torch.zeros(1, 48, 48, 48)
+    ds._sample(img, lbl, key="a")
+    assert sorted(ds.locs["a"]) == [2, 3] and len(ds.locs["a"][2]) == 10000 and len(ds.locs["a"][3]) == 64
+    ds.locs["a"] = {3: ds.locs["a"][3]}                       # a later draw for case "a" reads the kept locations
+    assert all((ds._sample(img, lbl, key="a")[1] == 3).any() for _ in range(20))
+
+
+def test_b0_train_patch_carries_head_mask_for_gpu_intensity_aug(b0, v2_cache, monkeypatch):
+    from test_bratsv18_v2 import v2on
+    v2on(B, monkeypatch, v2_cache)
+    p = str(v2_cache["base"] / f"{v2_cache['train_ids'][0]}.pt")
+    x, y = B.CacheV2Dataset([p], (32, 32, 32), 2, True, 0.5)[0]
+    assert x.shape[0] == B.IN_CHANNELS + 1 and x.dtype == torch.float32 and y.dtype == torch.long
+    m = x[-1] > 0.5
+    assert set(x[-1].unique().tolist()) <= {0.0, 1.0} and m.any()
+    monkeypatch.setattr(B, "BATCH_INTENSITY_AUG", B.IntensityAugmentation(1.0))   # every transform fires
+    out = B.batch_intensity_aug(x[None])
+    assert out.shape == (1, B.IN_CHANNELS, 32, 32, 32)
+    assert torch.equal(out[0][:, ~m], x[:-1][:, ~m]) and not torch.equal(out[0][:, m], x[:-1][:, m])
+    ds = B.CacheV2Dataset([p], (32, 32, 32), 2, True, 0.5)
+    monkeypatch.setattr(ds, "_load_raw", lambda path: None)  # failed read: fallback patch must still collate with real ones
+    assert ds[0][0].shape[0] == B.IN_CHANNELS + 1
+
+
+def test_b0_refuses_cache_v1():
+    """b0 moves intensity aug to the GPU and needs the cache v2 head mask; a v1 batch would lose a channel."""
+    with pytest.raises(ValueError, match="cache v2"):
+        B._apply_cli_config(B.parse_args(["--recipe", "b0", "--cache", "v1", "--data-dir", "/x"]))
+
 def test_affine_aug_identity_and_exact_rotation():
     torch.manual_seed(0)
     x, y = torch.randn(1, 2, 8, 8, 8), torch.randint(0, 5, (1, 8, 8, 8))
