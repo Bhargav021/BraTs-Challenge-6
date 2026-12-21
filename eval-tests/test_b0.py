@@ -1,0 +1,181 @@
+"""B0 baseline (recipe b0, D-014): plain nnU-Net + nnU-Net recipe inside Bratsv18, on CPU."""
+import math
+import random
+
+import pytest
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+import Bratsv18 as B
+from test_bratsv18 import REPO_ROOT
+from src.models.plain_unet import PlainUNet
+
+
+@pytest.fixture
+def b0(monkeypatch):
+    """Recipe b0 for one test; every global apply_recipe sets is restored afterwards."""
+    for k in ("RECIPE", *B.B0_RECIPE):
+        monkeypatch.setattr(B, k, getattr(B, k))
+    B.apply_recipe("b0")
+    return B
+
+
+# ── model ────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_plain_unet_matches_nnunet_brats_plan():
+    m = PlainUNet(in_ch=4, f=32, patch=(128, 128, 128))
+    assert [s[0][0].out_channels for s in m.enc] == [32, 64, 128, 256, 320, 320]
+    assert [s[0][0].stride[0] for s in m.enc] == [1, 2, 2, 2, 2, 2]
+    blocks = [b for b in m.modules() if isinstance(b, nn.Sequential) and len(b) == 3 and isinstance(b[0], nn.Conv3d)]
+    assert len(blocks) == 2 * 6 + 2 * 5                       # 2 conv blocks per encoder and per decoder stage
+    assert all(isinstance(b[1], nn.InstanceNorm3d) and b[1].affine and isinstance(b[2], nn.LeakyReLU)
+               and b[2].negative_slope == 0.01 for b in blocks)
+    assert not any(isinstance(x, (nn.GroupNorm, nn.ReLU)) for x in m.modules())
+    assert len(m.up) == 5 and all(isinstance(u, nn.ConvTranspose3d) and u.stride == (2, 2, 2) for u in m.up)
+    assert len(m.seg) == 4                                    # full, /2, /4, /8: nnU-Net gives the /16 output weight 0
+
+
+def test_plain_unet_output_contract():
+    m = PlainUNet(in_ch=4, f=4, patch=(32, 32, 32), grad_idx=(1,))
+    assert m.enc[0][0][0].in_channels == 5                    # grad-magnitude channel appended in the stem
+    x = torch.randn(2, 4, 32, 32, 32)
+    (wt, cls), aux = m.train()(x)
+    assert aux == {} and wt.shape == (2, 1, 32, 32, 32)
+    assert [tuple(c.shape) for c in cls] == [(2, 5, 32, 32, 32), (2, 5, 16, 16, 16)]
+    wt, cls = m.eval()(x)
+    assert wt.shape == (2, 1, 32, 32, 32) and cls.shape == (2, 5, 32, 32, 32)
+    assert m.d1 is m.dec[-1]                                  # the embedding audit hooks d1
+
+
+def test_build_model_follows_recipe(b0, monkeypatch):
+    monkeypatch.setattr(B, "PATCH_SIZE", (32, 32, 32))
+    m = B.build_model(f=4)
+    assert isinstance(m, PlainUNet) and m.use_sigmoid and m.proto.bank.diversity() == 0.0
+    assert m.et_branch is None and m.cascade_head is None
+    monkeypatch.setattr(B, "RECIPE", "v18")
+    assert isinstance(B.build_model(f=8), B.UNet3D)
+
+
+def test_act_max_headroom_at_init_and_detects_blowup():
+    torch.manual_seed(0)
+    m = PlainUNet(in_ch=4, f=8, patch=(64, 64, 64))
+    x = torch.randn(1, 4, 64, 64, 64)
+    a = B.act_max(m, x)
+    assert 0 < a < 65504 / 64 and m.training                 # training mode restored
+    with torch.no_grad():
+        m.enc[0][0][0].weight.mul_(1e5)
+    assert B.act_max(m, x) > 1e5
+
+
+# ── loss ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _logits(lbl, scale=30.0):
+    return F.one_hot(lbl, 5).permute(0, 4, 1, 2, 3).float() * scale
+
+
+def test_soft_dice_is_nnunet_per_sample_foreground_mean():
+    t = torch.tensor([[[[B.NET_LABEL, B.ET_LABEL]]]])          # (1, 1, 1, 2): one NET voxel, one ET voxel
+    pred = torch.tensor([[[[B.NET_LABEL, B.NET_LABEL]]]])
+    # ET 0, NET 2/3, CC and ED absent in both = 1; background excluded: loss = 1 - (0 + 2/3 + 1 + 1) / 4
+    assert math.isclose(B.soft_dice_loss(_logits(pred), t).item(), 1 / 3, abs_tol=1e-4)
+
+
+def test_deep_supervision_weights_and_nearest_targets(b0):
+    torch.manual_seed(0)
+    t = torch.randint(0, 5, (1, 8, 8, 8))
+    l0, l1 = torch.randn(1, 5, 8, 8, 8), torch.randn(1, 5, 4, 4, 4)
+    crit = B.SegLoss()
+    assert isinstance(crit.reg, B.NnUNetLoss)
+
+    def one(lg, tt):
+        return F.cross_entropy(lg, tt) + B.soft_dice_loss(lg, tt)
+
+    want = (one(l0, t) + 0.5 * one(l1, t[:, 1::2, 1::2, 1::2])) / 1.5   # nearest-exact keeps voxel 2i+1
+    wt = torch.randn(1, 1, 8, 8, 8)
+    assert torch.allclose(crit((wt, [l0, l1]), t), want, atol=1e-6)    # b0: WT loss weight 0
+
+
+def test_poly_lr():
+    assert B.poly_lr(0, 100) == 1.0
+    assert math.isclose(B.poly_lr(50, 100), 0.5 ** 0.9)
+    assert B.poly_lr(100, 100) == 0.0 and B.poly_lr(130, 100) == 0.0
+
+
+# ── data ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_nnunet_sampler_draws_present_classes_uniformly(b0, monkeypatch):
+    monkeypatch.setattr(B, "FG_OVERSAMPLE_FRACTION", 1.0)
+    random.seed(0)
+    torch.manual_seed(0)
+    lbl = torch.zeros(48, 48, 48, dtype=torch.long)
+    for k, (z, y, x) in zip((1, 2, 3, 4), ((4, 4, 4), (4, 40, 40), (40, 4, 40), (40, 40, 4))):
+        lbl[z:z + 4, y:y + 4, x:x + 4] = k                    # one small blob per class, far apart
+    ds = B.ImprovedBraTSDataset.__new__(B.ImprovedBraTSDataset)
+    ds.psize = (8, 8, 8)
+    hits = [0] * 5
+    for _ in range(400):
+        _, lp = ds._sample(torch.zeros(1, 48, 48, 48), lbl)
+        hits[int(lp.max())] += 1
+    assert hits[0] == 0 and all(60 < h < 140 for h in hits[1:]), hits   # ED included (v18 never targeted it)
+
+
+def test_affine_aug_identity_and_exact_rotation():
+    torch.manual_seed(0)
+    x, y = torch.randn(1, 2, 8, 8, 8), torch.randint(0, 5, (1, 8, 8, 8))
+    xo, yo = B.affine_aug(x, y, p_rot=0.0, p_scale=0.0)
+    assert xo is x and yo is y
+    r90 = torch.tensor([[[1.0, 0, 0], [0, 0, -1], [0, 1, 0]]])
+    xw, yw = B._warp(x, y, r90)
+    assert yw.dtype == torch.long
+    assert any(torch.allclose(xw, torch.rot90(x, k, (a, b)), atol=1e-5) and torch.equal(yw, torch.rot90(y, k, (a - 1, b - 1)))
+               for k in (1, -1) for a, b in ((2, 3), (3, 4), (2, 4)))
+
+
+# ── post-processing and monitors ─────────────────────────────────────────────────────────────────────────────────
+def test_postprocess_merges_small_subclass_specks(b0, monkeypatch):
+    lbl = torch.zeros(1, 24, 24, 24, dtype=torch.long)
+    lbl[0, 4:16, 4:16, 4:16] = B.NET_LABEL
+    lbl[0, 5:7, 5:7, 5:7] = B.ET_LABEL                        # 8-voxel ET speck inside NET -> NET
+    lbl[0, 10:14, 10:14, 10:14] = B.ET_LABEL                  # 64-voxel ET lesion -> kept
+    lbl[0, 16:18, 4:6, 4:6] = B.ED_LABEL                      # 8-voxel ED speck on the NET border -> NET
+    probs = F.one_hot(lbl, 5).permute(0, 4, 1, 2, 3).float()
+    want = lbl.clone()
+    want[0, 5:7, 5:7, 5:7] = B.NET_LABEL
+    want[0, 16:18, 4:6, 4:6] = B.NET_LABEL
+    assert torch.equal(B.postprocess(probs, already_probs=True)[0], want)
+    monkeypatch.setattr(B, "RECIPE", "v18")
+    assert torch.equal(B.postprocess(probs, already_probs=True)[0], lbl)   # v18 output unchanged
+
+
+def test_confusion_rows_are_ground_truth():
+    c = B.confusion_counts(torch.tensor([0, 1, 2, 2]), torch.tensor([1, 1, 2, 3]))
+    assert c.shape == (5, 5) and c.sum() == 4
+    assert (c[1, 0], c[1, 1], c[2, 2], c[3, 2]) == (1, 1, 1, 1)
+
+
+def test_fail_fast_on_skip_rate():
+    B.check_skip_rate(1, 4)                                   # one NaN in a tiny epoch is not a trend
+    B.check_skip_rate(22, 440)
+    with pytest.raises(RuntimeError, match="non-finite"):
+        B.check_skip_rate(23, 440)                            # A0 ep20 had 145 of 440
+
+
+# ── recipe plumbing ──────────────────────────────────────────────────────────────────────────────────────────────
+def test_resume_refuses_other_recipe(b0):
+    with pytest.raises(ValueError, match="recipe"):
+        B._check_resume_spec({"input": B.input_spec()})      # no recipe key = a v18 checkpoint
+    B._check_resume_spec({"input": B.input_spec(), "recipe": "b0"})
+
+
+def test_apply_recipe_rejects_unknown():
+    with pytest.raises(ValueError, match="recipe"):
+        B.apply_recipe("b1")
+
+
+def test_b0_recipe_values(b0):
+    assert (B.RECIPE, B.INITIAL_LR, B.GRAD_CLIP, B.FG_OVERSAMPLE_FRACTION) == ("b0", 1e-2, 12.0, 0.5)
+    assert B.WT_LOSS_WEIGHT == 0.0 and B.WT_CONDITIONAL_GATING is False   # pure nnU-Net: WT head untrained, no gate
+
+
+@pytest.mark.parametrize("cfg,eff", [("b0.yaml", 2), ("b0_kaggle.yaml", 1), ("b0_smoke_kaggle.yaml", 1)])   # Kaggle: x 2 ranks = 2
+def test_b0_configs(cfg, eff):
+    a = B.parse_args(["--config", str(REPO_ROOT / "configs" / cfg)])
+    assert a.recipe == "b0" and a.cache == "v2" and a.batch_size * a.accum_steps == eff and a.no_early_stopping

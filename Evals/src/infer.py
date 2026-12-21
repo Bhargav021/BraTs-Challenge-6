@@ -118,8 +118,8 @@ def main(argv: "list[str] | None" = None) -> int:
     ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
     spec = (ck.get("flags") or {}).get("input", B.V1_SPEC)
     B.apply_input_spec(spec, a.clahe_dir)
-    model = B.UNet3D(in_ch=B.IN_CHANNELS, f=B.INIT_FILTERS, use_sigmoid=B.USE_SIGMOID_HEADS,
-                     use_et_branch=B.USE_ET_BRANCH, grad_idx=B.GRAD_IDX)
+    B.apply_recipe((ck.get("flags") or {}).get("recipe", "v18"))   # b0 builds PlainUNet and never gates
+    model = B.build_model()
     sd = ck.get("model") or ck.get("model_state_dict") or ck  # best ckpt / resume ckpt / bare state_dict
     model.load_state_dict(sd, strict=True)  # architecture drift aborts the run
     model.to(device).eval()
@@ -130,10 +130,10 @@ def main(argv: "list[str] | None" = None) -> int:
     meta = {"ckpt": str(a.ckpt), "ckpt_epoch": ck_epoch, "ckpt_combined_score": ck_score,
             "input_spec": spec,
             "git_sha": _git_sha(), "script_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
-            "gate": "none" if a.no_gate else "wt", "tta": False, "device": a.device, "split": a.split,
+            "recipe": B.RECIPE, "gate": "none" if (a.no_gate or not B.WT_CONDITIONAL_GATING) else "wt", "tta": False, "device": a.device, "split": a.split,
             "n_total": len(ids), "n_ok": 0, "unlabeled": [], "failed": [], "sec_per_case": None}
     gate_before = B.WT_CONDITIONAL_GATING
-    B.WT_CONDITIONAL_GATING = not a.no_gate
+    B.WT_CONDITIONAL_GATING = gate_before and not a.no_gate
     secs = []
     try:
         for i, f in enumerate(ids, 1):

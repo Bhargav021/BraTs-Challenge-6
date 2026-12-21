@@ -1,0 +1,13 @@
+# B0 baseline (D-014) on Kaggle 2xT4: DDP, one process per GPU, started by scripts/kaggle/kaggle_train.py as
+# `torchrun --standalone --nproc_per_node=2 -m src.train --config configs/b0_kaggle.yaml --data-dir <cache>`.
+# Same arm as configs/b0.yaml: effective batch 1 patch x 1 accum x 2 GPUs = 2 (nnU-Net). Set `epochs` before launch.
+recipe: b0
+cache: v2
+data_dir: /kaggle/input/brats-cache-v2-a0
+splits_file: configs/splits.json
+output_dir: /kaggle/working/b0
+epochs: 120
+batch_size: 1
+accum_steps: 1
+num_workers: 1
+no_early_stopping: true   # poly schedule runs to the end

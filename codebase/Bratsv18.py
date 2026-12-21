@@ -267,6 +267,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.data.preprocess import MODS, grad_mag, load_case, normalize
+from src.models.plain_unet import PlainUNet
 
 try:
     import psutil; _HAS_PSUTIL = True
@@ -653,6 +654,36 @@ MIN_TUMOR_FRACTION = 0.05; MAX_SAMPLING_ATTEMPTS = 20
 SAMPLING_ADAPTATION_EPOCH = 999
 LR_PLATEAU_THRESHOLD = 8; LR_PLATEAU_MIN_DELTA = 0.005; LR_REDUCTION_FACTOR = 0.7
 LR_MIN_FACTOR = 0.05
+
+# ── recipe: v18 (default, unchanged) or b0 = plain nnU-Net baseline (D-014) ────────────────────────────────────────
+RECIPE = "v18"
+B0_INIT_FILTERS = 32   # nnU-Net base features (32 -> 320)
+B0_RECIPE = dict(      # nnUNetTrainer: SGD lr 1e-2, grad clip 12; its 0.33 FG oversampling at batch 2 rounds to 1 of 2 patches
+    INITIAL_LR=1e-2, GRAD_CLIP=12.0, FG_OVERSAMPLE_FRACTION=0.5, LR_PLATEAU_THRESHOLD=10 ** 9,
+    WT_LOSS_WEIGHT=0.0, WT_CONDITIONAL_GATING=False)   # plain nnU-Net: the WT head is untrained and never gates
+
+
+def apply_recipe(name):
+    """Set the recipe globals. v18 keeps the module values; b0 overrides them with B0_RECIPE."""
+    global RECIPE
+    if name not in ("v18", "b0"):
+        raise ValueError(f"--recipe must be v18 or b0, got {name!r}")
+    RECIPE = name
+    if name == "b0":
+        globals().update(B0_RECIPE)
+
+
+def poly_lr(ep, total):
+    """nnU-Net PolyLRScheduler factor (1 - ep/total)^0.9; 0 past the end."""
+    return max(0.0, 1.0 - ep / total) ** 0.9
+
+
+def check_skip_rate(n_bad, n_batches, frac=0.05):
+    """Fail fast when non-finite losses exceed 5% of an epoch's batches (A0 ep20: 145 of 440). One skip never trips it.
+    Every recipe: v18 used to skip and continue while diverging."""
+    if n_bad > max(1.0, frac * n_batches):
+        raise RuntimeError(f"{n_bad} of {n_batches} batches had a non-finite loss (> {frac:.0%}): training is diverging; "
+                           f"stopping with the last good checkpoint")
 DEFAULT_VOXEL_SPACING = (1.0, 1.0, 1.0)
 NSD_TOLERANCE_MM = 1.0
 ECE_N_BINS = 10
@@ -1002,6 +1033,10 @@ class ImprovedBraTSDataset(Dataset):
         self._c4h=[]; self._c1h=[]
         print(f"Dataset: {len(files)} scans, {len(self)} patches"); self._ps()
     def _ps(self):
+        if RECIPE == "b0":
+            print(f"  Sampling — nnU-Net: {FG_OVERSAMPLE_FRACTION*100:.0f}% of patches centred on a class drawn uniformly "
+                  f"from the classes present, the rest random crops")
+            return
         # v14: simple FG-oversampling — no per-class probability juggling
         print(f"  Sampling — FG_oversample={FG_OVERSAMPLE_FRACTION*100:.0f}%  rare_boost=on  "
               f"(rare_targets per-patch chosen from ET={ET_LABEL}/NET={NET_LABEL}/CC={CC_LABEL} when present)")
@@ -1085,8 +1120,20 @@ class ImprovedBraTSDataset(Dataset):
             if (lbl[d0:d0+pd,h0:h0+ph,w0:w0+pw]==0).float().mean()>0.95:
                 return self._ext(img,lbl,d0,h0,w0)
         return self._ext(img,lbl,*self._rc(lbl.shape))
+    def _sample_nnunet(self, img, lbl):
+        """b0 (nnU-Net): with p FG_OVERSAMPLE_FRACTION centre the patch on a random voxel of a class drawn uniformly from
+        the classes present (clamped inside the volume); else a random crop."""
+        present = [c for c in lbl.unique().tolist() if c > 0]
+        if not present or random.random() >= FG_OVERSAMPLE_FRACTION:
+            return self._ext(img, lbl, *self._rc(lbl.shape))
+        vox = torch.nonzero(lbl == random.choice(present))
+        c = vox[torch.randint(0, vox.shape[0], (1,)).item()].tolist()
+        return self._ext(img, lbl, *(min(max(0, ci - p // 2), max(0, n - p)) for ci, p, n in zip(c, self.psize, lbl.shape)))
+
     def _sample(self, img, lbl):
         """v14/v18: 67% guaranteed-FG with small-lesion-safe voxel centering + jitter."""
+        if RECIPE == "b0":
+            return self._sample_nnunet(img, lbl)
         r = random.random()
         if r > FG_OVERSAMPLE_FRACTION:
             return self._sample_bg(img, lbl) if random.random() < 0.5 \
@@ -1617,6 +1664,16 @@ class _NullProto(nn.Module):
     def forward(self, *a, **k):
         return torch.tensor(0.), None, None
 
+
+def build_model(f=None):
+    """The network for the current recipe: UNet3D (v18) or PlainUNet (b0, nnU-Net) with UNet3D's trainer attributes."""
+    if RECIPE != "b0":
+        return UNet3D(in_ch=IN_CHANNELS, f=INIT_FILTERS if f is None else f, use_sigmoid=USE_SIGMOID_HEADS,
+                      use_et_branch=USE_ET_BRANCH, grad_idx=GRAD_IDX)
+    m = PlainUNet(IN_CHANNELS, B0_INIT_FILTERS if f is None else f, PATCH_SIZE, GRAD_IDX, NUM_CLASSES)
+    m.proto, m.et_branch, m.cascade_head, m.use_sigmoid, m.training_stage = _NullProto(0), None, None, True, 2
+    return m
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  SOFT LABEL HELPER (back-compat stub)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1742,6 +1799,32 @@ class DualHeadSegLoss(nn.Module):
         return WT_LOSS_WEIGHT * wt_part + CLS_LOSS_WEIGHT * cls_part
 
 
+def soft_dice_loss(logits, target, smooth=1e-5):
+    """nnU-Net MemoryEfficientSoftDiceLoss (batch_dice False, do_bg False) as a loss in [0, 1]: 1 - mean over samples and
+    foreground classes of (2I + s) / (P + G + s). A class absent from target and prediction scores 1."""
+    p = F.softmax(logits.float(), 1)[:, 1:]
+    g = F.one_hot(target.long(), NUM_CLASSES).movedim(-1, 1)[:, 1:].float()
+    dims = tuple(range(2, p.ndim))
+    dc = (2 * (p * g).sum(dims) + smooth) / (p.sum(dims) + g.sum(dims) + smooth).clamp_min(1e-8)
+    return 1 - dc.mean()
+
+
+class NnUNetLoss(DualHeadSegLoss):
+    """b0: nnU-Net DC_and_CE (unweighted CE + soft Dice), deep supervision weights 1/2^i with targets downsampled by
+    nearest neighbour. The WT part stays for the (wt, cls) contract; WT_LOSS_WEIGHT is 0 in b0."""
+    def _cls_loss_one_scale(self, logits, target):
+        return F.cross_entropy(logits.float(), target.long()) + soft_dice_loss(logits, target)
+
+    def _cls_loss_deep_sup(self, logits_list, target):
+        w = [0.5 ** i for i in range(len(logits_list))]
+        total = 0.
+        for wi, lg in zip(w, logits_list):
+            t = target if lg.shape[2:] == target.shape[1:] else \
+                F.interpolate(target[:, None].float(), size=lg.shape[2:], mode="nearest-exact")[:, 0].long()
+            total = total + wi * self._cls_loss_one_scale(lg, t)
+        return total / sum(w)
+
+
 # ── Back-compat aliases ───────────────────────────────────────────────────────
 class RegionSegLoss(DualHeadSegLoss):
     """v15 alias — v16 uses DualHeadSegLoss but keeps the old class name working."""
@@ -1752,7 +1835,7 @@ class SegLoss(nn.Module):
     """Wrapper kept for back-compat with run_training / checkpoint code paths."""
     def __init__(self, use_sigmoid=True):
         super().__init__()
-        self.reg = DualHeadSegLoss()
+        self.reg = NnUNetLoss() if RECIPE == "b0" else DualHeadSegLoss()
         self.use_sigmoid = True
     def forward(self, logits, target):
         return self.reg(logits, target)
@@ -1860,6 +1943,92 @@ def morph_open(mask):
     r=ndimage.binary_opening(arr,structure=st,iterations=1)
     return torch.from_numpy(r.astype(arr.dtype)).to(mask.device) if isinstance(mask,torch.Tensor) else r
 
+def merge_small_subclass(p, min_vox=MIN_COMPONENT_VOXELS):
+    """b0: relabel every ET/CC/ED component under min_vox voxels to the most common other tumour label touching it.
+    The lesion-wise metric scores each stray speck as a lesion. WT is unchanged."""
+    a = _to_np(p).copy()
+    st = ndimage.generate_binary_structure(3, 3)
+    for k in (ET_LABEL, CC_LABEL, ED_LABEL):
+        lb, _ = ndimage.label(a == k, structure=st)
+        sizes = np.bincount(lb.ravel())
+        for i, sl in enumerate(ndimage.find_objects(lb), 1):
+            if sl is None or sizes[i] >= min_vox:
+                continue
+            sl = tuple(slice(max(0, s.start - 1), s.stop + 1) for s in sl)
+            comp = lb[sl] == i
+            ring = a[sl][ndimage.binary_dilation(comp, st) & ~comp]
+            ring = ring[(ring > 0) & (ring != k)]
+            if ring.size:   # always, after the WT filter: an untouched speck would be a WT component under min_vox
+                a[sl][comp] = np.bincount(ring).argmax()
+    return torch.from_numpy(a).to(p.device) if isinstance(p, torch.Tensor) else a
+
+
+def confusion_counts(pred, gt):
+    """(NUM_CLASSES, NUM_CLASSES) voxel counts; rows = ground truth, columns = prediction."""
+    return torch.bincount(gt.reshape(-1).long() * NUM_CLASSES + pred.reshape(-1).long(),
+                          minlength=NUM_CLASSES ** 2).view(NUM_CLASSES, NUM_CLASSES)
+
+
+@torch.no_grad()
+def act_max(model, x):
+    """Largest |output| of any conv in one eval forward under the training autocast (NaN counts as inf). fp16 overflows
+    at 65504; v18 A0 reached 41,985 at ep16 and diverged at ep17-21."""
+    top = [0.0]
+
+    def hook(_m, _i, o):
+        top[0] = max(top[0], torch.nan_to_num(o.detach().abs(), nan=float("inf")).max().item())
+
+    hs = [m.register_forward_hook(hook) for m in model.modules() if isinstance(m, (nn.Conv3d, nn.ConvTranspose3d))]
+    was = model.training
+    model.eval()
+    try:
+        with autocast(device_type=x.device.type, enabled=x.device.type == "cuda"):
+            model(x)
+    finally:
+        for h in hs:
+            h.remove()
+        model.train(was)
+    return top[0]
+
+
+def _rot3(a, b, c):
+    """Rotation matrix for angles (radians) about the three axes."""
+    ca, sa, cb, sb, cc, sc = math.cos(a), math.sin(a), math.cos(b), math.sin(b), math.cos(c), math.sin(c)
+    rx = torch.tensor([[1.0, 0, 0], [0, ca, -sa], [0, sa, ca]])
+    ry = torch.tensor([[cb, 0, sb], [0, 1.0, 0], [-sb, 0, cb]])
+    rz = torch.tensor([[cc, -sc, 0], [sc, cc, 0], [0, 0, 1.0]])
+    return rx @ ry @ rz
+
+
+def _warp(x, y, A):
+    """Resample images (trilinear) and labels (nearest) through per-sample 3x3 matrices A about the patch centre.
+    Outside the patch each image channel takes its patch minimum (the air value of normalize), labels 0."""
+    theta = torch.cat([A, A.new_zeros(A.shape[0], 3, 1)], 2).to(x.device, torch.float32)
+    grid = F.affine_grid(theta, list(x.shape), align_corners=False)
+    lo = x.float().amin(dim=(2, 3, 4), keepdim=True)
+    xw = F.grid_sample(x.float() - lo, grid, mode="bilinear", padding_mode="zeros", align_corners=False) + lo
+    yw = F.grid_sample(y[:, None].float(), grid, mode="nearest", padding_mode="zeros", align_corners=False)[:, 0]
+    return xw.to(x.dtype), yw.long()
+
+
+@torch.no_grad()
+def affine_aug(x, y, p_rot=0.2, p_scale=0.2, max_rot=math.pi / 6, scale=(0.7, 1.4)):
+    """b0: nnU-Net spatial augmentation on the training device. Per sample: rotation U(-30, 30) deg about each axis with
+    p 0.2, one isotropic scale U(0.7, 1.4) with p 0.2.
+    ponytail: no larger pre-crop as in nnU-Net, so rotated-in corners are air; nearest labels instead of nnU-Net's
+    bilinear one-hot. Add the pre-crop if border artefacts show in the prob maps."""
+    A = torch.eye(3).repeat(x.shape[0], 1, 1)
+    hit = False
+    for b in range(x.shape[0]):
+        if random.random() < p_rot:
+            A[b] = _rot3(*(random.uniform(-max_rot, max_rot) for _ in range(3)))
+            hit = True
+        if random.random() < p_scale:
+            A[b] = A[b] * random.uniform(*scale)
+            hit = True
+    return _warp(x, y, A) if hit else (x, y)
+
+
 @torch.no_grad()
 def postprocess(logits, use_sigmoid=True, already_probs=False):
     """
@@ -1887,6 +2056,8 @@ def postprocess(logits, use_sigmoid=True, already_probs=False):
                     if cnt > 0:
                         fp[f'c{cls}'] = cnt
                 p[wt_removed] = 0
+        if RECIPE == "b0":
+            p = merge_small_subclass(p)
         out.append(p)
         fps.append(fp)
     return torch.stack(out), fps
@@ -2545,7 +2716,8 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 seeded = True
                 spike = False
             else:
-                spike = (epoch > eff_warmup) and (gn > GRAD_NORM_SPIKE_MULT * gn_ema and gn > GRAD_CLIP)
+                spike = (RECIPE != "b0" and epoch > eff_warmup   # b0: nnU-Net never skips a step, it clips at 12
+                         and gn > GRAD_NORM_SPIKE_MULT * gn_ema and gn > GRAD_CLIP)
                 if not spike:
                     gn_ema = GRAD_NORM_EMA_ALPHA * gn_ema + (1.0 - GRAD_NORM_EMA_ALPHA) * gn
             if spike:
@@ -2571,6 +2743,8 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
             try:
                 inputs  = inputs.to(device, non_blocking=non_blocking)
                 targets = targets.to(device, non_blocking=non_blocking)
+                if RECIPE == "b0":
+                    inputs, targets = affine_aug(inputs, targets)
                 with autocast(device_type=device.type, enabled=use_amp):
                     outputs, _ = model(inputs, lbl=targets)   # list of DS logits
                     loss = criterion(outputs, targets) / ACCUM_STEPS
@@ -2699,6 +2873,7 @@ def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, data
     hd_lists = {reg: [] for reg in OFFICIAL_REGIONS}
     n_empty_gt_fp = {reg: 0 for reg in OFFICIAL_REGIONS}
     n_missed_fn = {reg: 0 for reg in OFFICIAL_REGIONS}
+    conf = torch.zeros(NUM_CLASSES, NUM_CLASSES, dtype=torch.long)
 
     for path in eval_files:
         try:
@@ -2717,6 +2892,7 @@ def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, data
             )
             cleaned_t, _ = postprocess(pm.unsqueeze(0), already_probs=True)
             pred_t = cleaned_t[0]
+            conf += confusion_counts(pred_t.cpu(), gt_t.cpu())
             cases.append(_eval_single_case_metrics(pred_t, gt_t, probs_b=pm, spacing=spacing))
 
             pred_np = pred_t.cpu().numpy()
@@ -2771,6 +2947,10 @@ def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, data
         'floor_ok': fok,
         'n_cases': len(cases),
     }
+    summ['confusion'] = conf.tolist()
+    shares = conf[1:].float() / conf[1:].sum(1, keepdim=True).clamp(min=1)
+    print("  [CONFUSION] GT -> predicted share BG/ET/NET/CC/ED: " + "  ".join(
+        f"{n}=" + "/".join(f"{v:.2f}" for v in row) for n, row in zip(("ET", "NET", "CC", "ED"), shares.tolist())))
     print(f"  [FULL-VAL] n={len(cases)}  CombScore={cs:.4f}  Floor={'✓' if fok else '✗'}  "
           f"WT LesDice={full_lm.get('WT_lesion_dice', -1.0):.4f}  WT NSD={summ['wt_nsd']:.4f}  "
           f"HD95={summ['wt_hd95']:.1f}mm")
@@ -2925,6 +3105,8 @@ def _check_resume_spec(ck_flags):
     ck_spec = (ck_flags or {}).get("input", V1_SPEC)
     if ck_spec != input_spec():
         raise ValueError(f"checkpoint input spec {ck_spec} != current input spec {input_spec()}; refusing to load it")
+    if (ck_recipe := (ck_flags or {}).get("recipe", "v18")) != RECIPE:
+        raise ValueError(f"checkpoint recipe {ck_recipe!r} != current recipe {RECIPE!r}; refusing to load it")
 
 def load_checkpoint(path, model, opt, sched, scaler, device):
     print(f"\n  ══ LOADING {os.path.getsize(path)/1e6:.1f} MB ══")
@@ -2934,7 +3116,7 @@ def load_checkpoint(path, model, opt, sched, scaler, device):
     # v14: load with strict=False so v13 checkpoints (different head shapes)
     # don't crash — but warn loudly.
     msd = ck.get('model_state_dict', ck.get('model', {}))
-    miss, unexp = model.load_state_dict(msd, strict=False); model.to(device)
+    miss, unexp = model.load_state_dict(msd, strict=(RECIPE == "b0")); model.to(device)   # b0: no legacy heads, no half-load
     if miss or unexp:
         print(f"  [WARN] state_dict mismatch — missing={len(miss)} unexpected={len(unexp)} "
               f"(safe for v13→v14 transition; new heads start fresh)")
@@ -2983,7 +3165,7 @@ def _variant(name, flags, train_f, val_f, n_ep):
     vds=ds_cls(val_f,  PATCH_SIZE,MINI_PATCHES_VAL,  False,min(3.,MINI_CACHE_GB))
     tld=DataLoader(tds,batch_size=BATCH_SIZE,shuffle=True, num_workers=0,drop_last=True)
     vld=DataLoader(vds,batch_size=BATCH_SIZE,shuffle=False,num_workers=0)
-    model=UNet3D(in_ch=IN_CHANNELS,f=MINI_INIT_FILTERS,use_sigmoid=flags['sig'],use_et_branch=flags['etb'],grad_idx=GRAD_IDX).to(DEVICE)
+    model=build_model(MINI_INIT_FILTERS).to(DEVICE)
     crit =SegLoss(flags['sig']).to(DEVICE)
     _aux_ids_v = set()
     for mod in [model.proto, model.et_branch, model.cascade_head]:
@@ -3393,7 +3575,7 @@ def run_training(train_f, val_f, flags=None, args=None):
     prev_t_stats = tds.get_cache_stats()
     prev_v_stats = vds.get_cache_stats()
     print(f"\n  Train={len(tld)} batches  Val={len(vld)} batches")
-    model=UNet3D(in_ch=IN_CHANNELS,f=INIT_FILTERS,use_sigmoid=USE_SIGMOID_HEADS,use_et_branch=USE_ET_BRANCH,grad_idx=GRAD_IDX).to(DEVICE)
+    model=build_model().to(DEVICE)
     print(f"  Params: {sum(p.numel() for p in model.parameters() if p.requires_grad)/1e6:.2f}M")
 
     _aux_ids = set()
@@ -3406,7 +3588,9 @@ def run_training(train_f, val_f, flags=None, args=None):
         {'params': _main_params, 'lr': INITIAL_LR},
         {'params': _aux_params,  'lr': INITIAL_LR * AUX_LR_SCALE, 'name': 'aux'}
     ]
-    if DEVICE.type == 'cuda':
+    if RECIPE == "b0":   # nnUNetTrainer optimizer
+        opt = optim.SGD(param_groups, lr=INITIAL_LR, momentum=0.99, nesterov=True, weight_decay=WEIGHT_DECAY)
+    elif DEVICE.type == 'cuda':
         try:
             opt = optim.AdamW(param_groups, weight_decay=WEIGHT_DECAY, fused=True)
         except (TypeError, RuntimeError):
@@ -3417,6 +3601,8 @@ def run_training(train_f, val_f, flags=None, args=None):
     eff_wm = min(WARMUP_EPOCHS, max(1, EPOCHS // 6))
     plateau_state = {'mul': 1.0}
     def base_lr_factor(ep):
+        if RECIPE == "b0":
+            return poly_lr(ep, EPOCHS)
         if ep < eff_wm:
             return (ep + 1) / eff_wm
         return LR_MIN_FACTOR + (1.0 - LR_MIN_FACTOR) * 0.5 * (1.0 + float(np.cos(np.pi * (ep - eff_wm) / max(1, EPOCHS - eff_wm))))
@@ -3425,13 +3611,16 @@ def run_training(train_f, val_f, flags=None, args=None):
     lr_lambdas = [lrf_main, lrf_aux] if len(opt.param_groups) > 1 else [lrf_main]
     sched=optim.lr_scheduler.LambdaLR(opt, lr_lambdas)
     crit=SegLoss(USE_SIGMOID_HEADS).to(DEVICE); scaler=_make_grad_scaler(DEVICE)
+    print(f"  Recipe={RECIPE}  model={type(model).__name__}  opt={type(opt).__name__}  loss={type(crit.reg).__name__}  "
+          f"LR={INITIAL_LR} ({'poly 0.9' if RECIPE == 'b0' else 'warmup+cosine+plateau'})  GRAD_CLIP={GRAD_CLIP}  "
+          f"WT_LOSS_W={WT_LOSS_WEIGHT}  gate={WT_CONDITIONAL_GATING}")
     start=1; best_score=-1.0; best_pd=0.; best_wt=0.; best_tc=0.; best_prec=0.
     pat=0; plt_cnt=0; prw=0.; prev_raw=None; prev_post=None; history=[]; last_hd95=None
     last_full_val_ep = start - 1
     gn_ema_state={'ema': 1.0, 'seeded': False}   # [V13-2] persists across epochs
     flags_cur={'sig':USE_SIGMOID_HEADS,'etb':USE_ET_BRANCH,'con':USE_CONSISTENCY,
                'cur':USE_ET_CURRICULUM,'cascade':USE_CASCADE_REFINE,'two_stage':USE_TWO_STAGE_SCHED,
-               'input':input_spec()}
+               'input':input_spec(),'recipe':RECIPE}
 
     if RESUME_FROM_CHECKPOINT:
         start,st,gn_ema_state=load_checkpoint(RESUME_CHECKPOINT_PATH,model,opt,sched,scaler,DEVICE)
@@ -3489,6 +3678,7 @@ def run_training(train_f, val_f, flags=None, args=None):
 
     last_ep = start - 1
     last_epoch_seconds = 0.0
+    act_x = None   # fixed val patch for [ACT]
     epoch_durations = []
     completion_reason = "completed_epochs"
     os.makedirs(os.path.dirname(METRICS_PATH) or ".", exist_ok=True)
@@ -3513,6 +3703,7 @@ def run_training(train_f, val_f, flags=None, args=None):
                              log_batch_interval=LOG_BATCH_INTERVAL,
                              max_consecutive_ooms=MAX_CONSECUTIVE_OOMS)
             train_seconds = time.perf_counter() - t_tr_start
+            check_skip_rate(tr['n_nonfinite'], len(tld))
             if RANK != 0:   # rank 0 validates, logs and saves; the other ranks wait for its LR and stop decisions
                 sched.step()
                 if _sync_epoch_end(opt, plateau_state, False):
@@ -3522,6 +3713,11 @@ def run_training(train_f, val_f, flags=None, args=None):
             t_val_start = time.perf_counter()
             raw_m, post_m = validate(model, vld, crit, DEVICE, use_tta=USE_TTA and epoch > TTA_START)
             val_seconds = time.perf_counter() - t_val_start
+            if act_x is None:
+                act_x = next(iter(vld))[0][:1].to(DEVICE)
+            amax = act_max(model, act_x)
+            print(f"[ACT] ep={epoch} act_max={amax:.1f} headroom={65504 / max(amax, 1e-12):.1f}x"
+                  + ("  WARN: < 8x to fp16 overflow" if amax * 8 > 65504 else ""))
 
             sched.step(); lr = opt.param_groups[0]['lr']
 
@@ -3770,6 +3966,8 @@ def run_training(train_f, val_f, flags=None, args=None):
                 "n_oom_skipped": int(tr.get('n_oom', 0)),
                 "n_grad_skipped": int(tr.get('n_grad_skip', 0)),
                 "n_nonfinite_skipped": int(tr.get('n_nonfinite', 0)),
+                "act_max": round(float(amax), 3),
+                "confusion": hd95_sum.get('confusion') if full_val_ran else None,
                 "data_wait_seconds": round(float(tr.get('data_s', 0.0)), 3),
                 "cache_hits": int(t_hits + v_hits),
                 "cache_misses": int(t_misses + v_misses),
@@ -3953,6 +4151,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", type=str, default=None,
                    help="YAML of flag defaults (keys = flag names with underscores); explicit CLI flags win.")
     p.add_argument("--cache", choices=["v1", "v2"], default="v1", help="Input cache: v1 (legacy .pt) or v2 (ADR-001).")
+    p.add_argument("--recipe", choices=["v18", "b0"], default="v18",
+                   help="v18 (UNet3D, AdamW) or b0 (plain nnU-Net baseline, D-014).")
     p.add_argument("--clahe-dir", type=str, default=None, help="v2: CLAHE sidecar directory.")
     p.add_argument("--clahe-mods", type=str, default="", help="v2: comma list of CLAHE sidecar channels to append (needs --clahe-dir).")
     p.add_argument("--grad-channels", type=str, default="",
@@ -4049,6 +4249,7 @@ def _apply_cli_config(args):
         for flag, mods in (("--clahe-mods", clahe), ("--grad-channels", grad)):
             if bad := [m for m in mods if m not in MODS]:
                 raise ValueError(f"{flag}: unknown modality {bad}, expected {list(MODS)}")
+    apply_recipe(args.recipe)
     apply_input_spec({"cache": args.cache, "grad_idx": tuple(MODS.index(m) for m in grad), "clahe_mods": clahe}, args.clahe_dir)
     if WORLD > 1 and (args.stage_local or args.exit_on_slow_epoch):
         raise ValueError("--stage-local and --exit-on-slow-epoch are single-process only (every rank would stage or "

@@ -163,6 +163,18 @@ def test_stage_resume_copies_newest_run_writable(tmp_path):
             p.chmod(0o755)
 
 
+def test_stage_resume_ignores_other_runs_state(tmp_path):
+    kt = _load_launcher()
+    a0 = _fake_run(tmp_path / "in" / "a0-state" / "a0_cache_v2", 40)          # newer, but another arm
+    (a0 / "run_config.json").write_text(json.dumps({"args": {"config": "configs/a0_kaggle.yaml"}}))
+    b0 = _fake_run(tmp_path / "in" / "b0-state" / "b0", 5)
+    (b0 / "run_config.json").write_text(json.dumps({"args": {"config": "configs/b0_kaggle.yaml"}}))
+    assert Path(kt.stage_resume(tmp_path / "in", tmp_path / "w1", config="configs/b0_kaggle.yaml")) == b0
+    (b0 / "run_config.json").unlink()
+    assert kt.stage_resume(tmp_path / "in", tmp_path / "w2", config="configs/b0_kaggle.yaml") is None   # fresh B0 start
+    assert kt.CONFIG == "configs/b0_kaggle.yaml" and kt.OUT == "/kaggle/working/b0"
+
+
 def test_stage_resume_without_state_is_fresh_start(tmp_path):
     kt = _load_launcher()
     (tmp_path / "in" / "cache").mkdir(parents=True)
@@ -184,7 +196,7 @@ def test_find_cache_dir(tmp_path):
 RUNNER = """
 import os, sys, torch
 import Bratsv18 as b
-b.DEVICE = torch.device("cpu"); b.PATCH_SIZE = (32, 32, 32); b.INIT_FILTERS = 8
+b.DEVICE = torch.device("cpu"); b.PATCH_SIZE = (32, 32, 32); b.INIT_FILTERS = 8; b.B0_INIT_FILTERS = 8
 if os.environ.get("PIN_SCORE"):
     b.combined_score = lambda *a, **k: float(os.environ["PIN_SCORE"])
 if os.environ.get("NAN_RANK") == os.environ.get("RANK"):
@@ -216,12 +228,13 @@ def _model_keys(path):
     return list(ck.get("model_state_dict", ck.get("model")))
 
 
-def test_ddp_main_two_ranks_rank0_owns_logs_and_checkpoints(tmp_path, v2_cache, brats_mod):
+@pytest.mark.parametrize("recipe", ["v18", "b0"])
+def test_ddp_main_two_ranks_rank0_owns_logs_and_checkpoints(tmp_path, v2_cache, brats_mod, recipe):
     out = tmp_path / "out"
     env_extra = {"NAN_RANK": "1"}
     os.environ.update(env_extra)
     try:
-        res, _ = _torchrun(tmp_path, _runner(tmp_path), *_argv(v2_cache, out, 2, 1, 2), timeout=300)
+        res, _ = _torchrun(tmp_path, _runner(tmp_path), *_argv(v2_cache, out, 2, 1, 2, "--recipe", recipe), timeout=300)
     finally:
         os.environ.pop("NAN_RANK")
     assert res.returncode == 0, res.stderr[-4000:]
@@ -230,10 +243,13 @@ def test_ddp_main_two_ranks_rank0_owns_logs_and_checkpoints(tmp_path, v2_cache, 
     assert "[NONFINITE-LOSS]" in log and "ranks=[1]" in log
     rows = [json.loads(l) for l in (out / "metrics_v18.jsonl").read_text().splitlines()]
     assert [r["epoch"] for r in rows] == [1, 2] and rows[0]["n_nonfinite_skipped"] == 1
+    assert log.count("[ACT]") == 2 and log.count("[CONFUSION]") == 2 and all(r["act_max"] > 0 for r in rows)
+    assert all(len(r["confusion"]) == 5 for r in rows)                                # hd95-interval 1: full-val every epoch
     for f in ("best_brats_v18.pt", "resume_checkpoint_v18.pt", "snapshots/ep002.pt"):
         keys = _model_keys(out / f)
         assert keys and not any(k.startswith("module.") for k in keys), f           # Colab + infer.py compatible
-    m = brats_mod.UNet3D(in_ch=4, f=8, use_sigmoid=True)
+    from src.models.plain_unet import PlainUNet
+    m = brats_mod.UNet3D(in_ch=4, f=8, use_sigmoid=True) if recipe == "v18" else PlainUNet(in_ch=4, f=8, patch=(32, 32, 32))
     m.load_state_dict(torch.load(out / "best_brats_v18.pt", weights_only=False)["model"], strict=True)
     assert json.loads((out / "status_v18.json").read_text())["status"] == "completed"
     assert json.loads((out / "run_config.json").read_text())["world_size"] == 2

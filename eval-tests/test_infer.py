@@ -255,3 +255,16 @@ def test_infer_module_imports_from_evals_dir(tmp_path):  # Review Focus 3
         env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
     )
     assert r.returncode == 0, r.stderr
+
+
+def test_b0_checkpoint_builds_plain_unet_and_never_gates(tmp_path, small_model, monkeypatch):
+    from src.models.plain_unet import PlainUNet
+    for k in ("RECIPE", *B.B0_RECIPE):
+        monkeypatch.setattr(B, k, getattr(B, k))
+    monkeypatch.setattr(B, "B0_INIT_FILTERS", 8)
+    args = _make(tmp_path)
+    m = PlainUNet(in_ch=5, f=8, patch=SHAPE)
+    torch.save({"model": m.state_dict(), "epoch": 3, "combined_score": 0.1, "flags": {"recipe": "b0"}}, tmp_path / "best.pt")
+    assert infer.main(args) == 0                              # strict load: the b0 recipe built a PlainUNet
+    meta = json.loads((tmp_path / "out" / "meta.json").read_text())
+    assert (meta["recipe"], meta["gate"]) == ("b0", "none")  # untrained WT head never gates a b0 model

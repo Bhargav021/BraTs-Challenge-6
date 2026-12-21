@@ -1,0 +1,12 @@
+# B0 Kaggle smoke (D-014): same arm as configs/b0_kaggle.yaml, 2 epochs (full-val both), own output folder.
+# The real run never stages this state: the launcher matches resume state by config name.
+recipe: b0
+cache: v2
+data_dir: /kaggle/input/brats-cache-v2-a0
+splits_file: configs/splits.json
+output_dir: /kaggle/working/b0_smoke
+epochs: 2
+batch_size: 1
+accum_steps: 1
+num_workers: 1
+no_early_stopping: true

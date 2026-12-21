@@ -1,0 +1,14 @@
+# B0 baseline (D-014): plain nnU-Net (PlainConvUNet) + nnU-Net recipe, cache v2, Colab L4.
+# Run from the repo root: `python -m src.train --config configs/b0.yaml`. Set `epochs` before launch: poly LR depends on it.
+recipe: b0
+cache: v2
+data_dir: /content/drive/MyDrive/cache_v2/base
+stage_local: true
+stage_dir: /content/cache_v2/base
+splits_file: configs/splits.json
+output_dir: /content/drive/MyDrive/brats_runs/b0
+epochs: 120
+batch_size: 2          # nnU-Net batch 2
+accum_steps: 1
+num_workers: 1
+no_early_stopping: true   # poly schedule runs to the end
