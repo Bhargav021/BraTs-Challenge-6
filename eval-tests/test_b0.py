@@ -108,13 +108,14 @@ def test_nnunet_sampler_draws_present_classes_uniformly(b0, monkeypatch):
     lbl = torch.zeros(48, 48, 48, dtype=torch.long)
     for k, (z, y, x) in zip((1, 2, 3, 4), ((4, 4, 4), (4, 40, 40), (40, 4, 40), (40, 40, 4))):
         lbl[z:z + 4, y:y + 4, x:x + 4] = k                    # one small blob per class, far apart
-    ds = B.ImprovedBraTSDataset.__new__(B.ImprovedBraTSDataset)
-    ds.psize = (8, 8, 8)
+    ds = B.ImprovedBraTSDataset([], (8, 8, 8), num_workers=0)
+    monkeypatch.setattr(B, "RECIPE", "v18")                   # what a spawn DataLoader worker sees: a fresh module import
+    monkeypatch.setattr(B, "FG_OVERSAMPLE_FRACTION", 0.67)
     hits = [0] * 5
     for _ in range(400):
         _, lp = ds._sample(torch.zeros(1, 48, 48, 48), lbl)
         hits[int(lp.max())] += 1
-    assert hits[0] == 0 and all(60 < h < 140 for h in hits[1:]), hits   # ED included (v18 never targeted it)
+    assert hits[0] == 0 and all(60 < h < 140 for h in hits[1:]), hits   # ED included; recipe captured at construction
 
 
 def test_affine_aug_identity_and_exact_rotation():
@@ -179,3 +180,7 @@ def test_b0_recipe_values(b0):
 def test_b0_configs(cfg, eff):
     a = B.parse_args(["--config", str(REPO_ROOT / "configs" / cfg)])
     assert a.recipe == "b0" and a.cache == "v2" and a.batch_size * a.accum_steps == eff and a.no_early_stopping
+
+
+def test_startup_self_check_passes_under_b0(b0):
+    B.run_alignment_self_check()      # main() runs it before training unless --skip-alignment-check (Kaggle smoke 2026-12-21)

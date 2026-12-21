@@ -1019,6 +1019,8 @@ class ImprovedBraTSDataset(Dataset):
     def __init__(self, files, patch_size, patches_per_scan=4, is_training=True, max_cache_gb=12.0, num_workers=1):
         self.files=files; self.psize=patch_size; self.pps=patches_per_scan
         self.is_train=is_training
+        # spawn DataLoader workers re-import this module, where recipe globals are back at their v18 defaults
+        self.recipe, self.fg_frac = RECIPE, FG_OVERSAMPLE_FRACTION
         self.num_workers = max(0, int(num_workers))
         self.max_bytes=int(_safe_cache_limit(max_cache_gb, num_workers=num_workers)*1024**3)
         self.epoch=0; self.strat={}; self.aug=IntensityAugmentation(0.3)
@@ -1033,12 +1035,12 @@ class ImprovedBraTSDataset(Dataset):
         self._c4h=[]; self._c1h=[]
         print(f"Dataset: {len(files)} scans, {len(self)} patches"); self._ps()
     def _ps(self):
-        if RECIPE == "b0":
-            print(f"  Sampling — nnU-Net: {FG_OVERSAMPLE_FRACTION*100:.0f}% of patches centred on a class drawn uniformly "
+        if self.recipe == "b0":
+            print(f"  Sampling — nnU-Net: {self.fg_frac*100:.0f}% of patches centred on a class drawn uniformly "
                   f"from the classes present, the rest random crops")
             return
         # v14: simple FG-oversampling — no per-class probability juggling
-        print(f"  Sampling — FG_oversample={FG_OVERSAMPLE_FRACTION*100:.0f}%  rare_boost=on  "
+        print(f"  Sampling — FG_oversample={self.fg_frac*100:.0f}%  rare_boost=on  "
               f"(rare_targets per-patch chosen from ET={ET_LABEL}/NET={NET_LABEL}/CC={CC_LABEL} when present)")
     def set_epoch(self, epoch, curriculum=False, training_stage=2):
         # v14: stateless w.r.t. epoch (no stage/curriculum) — kept for back-compat call sites
@@ -1121,10 +1123,10 @@ class ImprovedBraTSDataset(Dataset):
                 return self._ext(img,lbl,d0,h0,w0)
         return self._ext(img,lbl,*self._rc(lbl.shape))
     def _sample_nnunet(self, img, lbl):
-        """b0 (nnU-Net): with p FG_OVERSAMPLE_FRACTION centre the patch on a random voxel of a class drawn uniformly from
+        """b0 (nnU-Net): with p self.fg_frac centre the patch on a random voxel of a class drawn uniformly from
         the classes present (clamped inside the volume); else a random crop."""
         present = [c for c in lbl.unique().tolist() if c > 0]
-        if not present or random.random() >= FG_OVERSAMPLE_FRACTION:
+        if not present or random.random() >= self.fg_frac:
             return self._ext(img, lbl, *self._rc(lbl.shape))
         vox = torch.nonzero(lbl == random.choice(present))
         c = vox[torch.randint(0, vox.shape[0], (1,)).item()].tolist()
@@ -1132,10 +1134,10 @@ class ImprovedBraTSDataset(Dataset):
 
     def _sample(self, img, lbl):
         """v14/v18: 67% guaranteed-FG with small-lesion-safe voxel centering + jitter."""
-        if RECIPE == "b0":
+        if self.recipe == "b0":
             return self._sample_nnunet(img, lbl)
         r = random.random()
-        if r > FG_OVERSAMPLE_FRACTION:
+        if r > self.fg_frac:
             return self._sample_bg(img, lbl) if random.random() < 0.5 \
                    else self._ext(img, lbl, *self._rc(lbl.shape))
 
@@ -4100,7 +4102,8 @@ def run_alignment_self_check():
     hole_probs[:, ED_LABEL, 4:8, 4:8, 4:8] = 10.0   # 64-voxel contiguous tumor
     hole_probs[:, ET_LABEL, 5, 5, 5:7] = 20.0       # 2-voxel ET core inside ED
     hole_pred, _ = postprocess(hole_probs, already_probs=True)
-    assert (hole_pred[0, 5, 5, 5:7] == ET_LABEL).all(), 'postprocess punched hole inside contiguous tumor'
+    core = ED_LABEL if RECIPE == "b0" else ET_LABEL   # b0 merges the 2-voxel ET speck into its ED neighbour, no hole
+    assert (hole_pred[0, 5, 5, 5:7] == core).all(), 'postprocess punched hole inside contiguous tumor'
 
     # 8) calculate_metrics returns all 6 regions & lesion-wise Dice/NSD without +1e-5 smoothing
     md, cd, lm = calculate_metrics(out_eval, lbl_b, already_argmaxed=False)
