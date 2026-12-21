@@ -1,2 +1,0 @@
-- [colab CLI env bugs](colab_cli_env_bugs.md) — jupyter-kernel-client>=1.0 breaks colab drivemount/exec; downgrade to 0.15.0 in the tool venv
-- [colab drivemount OAuth flow](colab_drivemount_oauth.md) — drivemount needs a one-time human browser click at a printed URL; not a hang or bug

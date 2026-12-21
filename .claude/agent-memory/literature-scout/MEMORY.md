@@ -1,0 +1,2 @@
+- [Evaluated methods](evaluated_methods.md) — verdicts for rare-class/FP fixes, architectures, losses already researched; check first
+- [Repo layout quirks](project_repo_layout.md) — literature dir is BraTS/docs/literature; v18 lives in codebase/; src/ deleted in worktree
