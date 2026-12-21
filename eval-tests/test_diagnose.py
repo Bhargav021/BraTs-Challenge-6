@@ -166,6 +166,13 @@ def test_l06_fires_on_one_carried_forward_row(tmp_path):
     assert "L06" in _ids(diagnose(tmp_path))
 
 
+def test_l06_ignores_null_hd95_on_non_full_val_epochs(tmp_path):
+    # Bratsv18 from 2026-12-20 writes hd95_wt=null when full-volume eval did not run: that is the fix, not staleness
+    (tmp_path / "train.log").write_text("")
+    _rows(tmp_path, [dict(epoch=e, hd95_seconds=0, hd95_wt=None) for e in (6, 7, 8)])
+    assert "L06" not in _ids(diagnose(tmp_path))
+
+
 def test_l12_ignores_warmup_epochs(tmp_path):
     (tmp_path / "train.log").write_text("")
     _rows(tmp_path, [{"epoch": 3, "wt_recall": 0.1}, {"epoch": 4, "wt_recall": 0.80}, {"epoch": 5, "wt_recall": 0.85}])

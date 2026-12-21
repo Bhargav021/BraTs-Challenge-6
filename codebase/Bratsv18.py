@@ -283,6 +283,7 @@ except ImportError:
 
 warnings.filterwarnings("ignore")
 
+import functools
 import multiprocessing
 try:
     multiprocessing.set_start_method('spawn', force=True)
@@ -345,6 +346,15 @@ def _make_grad_scaler(device):
         return GradScaler("cuda", enabled=use_cuda)
     except TypeError:
         return GradScaler(enabled=use_cuda)
+
+
+def _vram():
+    """'vram=alloc/reserved/peak GB' of the current CUDA device for log lines; '' without CUDA."""
+    if not torch.cuda.is_available():
+        return ""
+    g = 1024 ** 3
+    return (f"vram={torch.cuda.memory_allocated() / g:.1f}/{torch.cuda.memory_reserved() / g:.1f}"
+            f"/{torch.cuda.max_memory_allocated() / g:.1f}GB")
 
 
 def _utc_now_iso():
@@ -519,8 +529,8 @@ USE_ET_CURRICULUM    = False  # FG-oversample already gives ET its share
 USE_CONSISTENCY      = False  # source of gradient noise; rejoin later if needed
 USE_ET_BRANCH        = False  # redundant — we have an ET head now
 USE_CASCADE_REFINE   = False
-USE_TTA              = True
-TTA_START            = 50
+USE_TTA              = False  # in-training val only: TTA cost 4x val/full-val time after TTA_START and shifted the
+TTA_START            = 50     # score scale mid-run (best-ckpt comparisons across ep 50 broke). Inactive while USE_TTA=False
 STAGE1_EPOCHS        = 8      # ignored (USE_TWO_STAGE_SCHED=False) — back-compat
 
 # ── auxiliary loss weights — ALL OFF (caused embedding collapse) ──────────────
@@ -713,18 +723,21 @@ class IntensityAugmentation:
         fg_mask = fg_mask.bool() if has_mask else (img[:n_mri] != 0).any(dim=0)
         if not fg_mask.any():
             return img
-        img = img.clone()
-        mri = img[:n_mri].clone()
+        # torch.where over the whole patch, not boolean-mask gather/scatter: same values (<=1 float32 ulp, SIMD pow),
+        # ~3x faster on CPU. A0 (2026-12-20): this class was half of the single DataLoader worker's time per patch.
+        mri = img[:n_mri]
         if torch.rand(1).item() < self.p:
             g = torch.empty(1).uniform_(0.7, 1.5).item()
+            chans = []
             for c in range(n_mri):
-                vals = mri[c, fg_mask]
-                vmin = vals.min()
-                vmax = vals.max()
+                x = mri[c]
+                vmin = torch.where(fg_mask, x, x.new_tensor(float("inf"))).amin()
+                vmax = torch.where(fg_mask, x, x.new_tensor(float("-inf"))).amax()
                 span = vmax - vmin
                 if span > 1e-8:
-                    scaled = ((vals - vmin) / span).clamp(0.0, 1.0)
-                    mri[c, fg_mask] = scaled.pow(g) * span + vmin
+                    x = torch.where(fg_mask, ((x - vmin) / span).clamp(0.0, 1.0).pow(g) * span + vmin, x)
+                chans.append(x)
+            mri = torch.stack(chans)
         if torch.rand(1).item() < self.p:
             _, D, H, W = mri.shape
             r1 = torch.empty(1).uniform_(-1.0, 1.0).item()
@@ -734,16 +747,14 @@ class IntensityAugmentation:
             x_grid = torch.linspace(-1.0, 1.0, W, device=mri.device, dtype=mri.dtype)
             b = 1.0 + 0.25 * (r1 * torch.outer(z, y).unsqueeze(-1) + r2 * x_grid.view(1, 1, W))
             b = torch.clamp(b, 0.5, 1.5)
-            mri[:, fg_mask] = mri[:, fg_mask] * b[fg_mask].unsqueeze(0)
+            mri = torch.where(fg_mask, mri * b, mri)
         if torch.rand(1).item() < self.p:
-            noise = torch.randn_like(mri) * 0.05
-            mri[:, fg_mask] = mri[:, fg_mask] + noise[:, fg_mask]
+            mri = torch.where(fg_mask, mri + torch.randn_like(mri) * 0.05, mri)
+        rest = img[n_mri:]
         if not has_mask:
-            mri[:, ~fg_mask] = 0.0
-        img[:n_mri] = mri
-        if not has_mask and img.shape[0] > 4:
-            img[4:, ~fg_mask] = 0.0
-        return img
+            mri = torch.where(fg_mask, mri, mri.new_zeros(()))
+            rest = torch.where(fg_mask, rest, rest.new_zeros(()))
+        return torch.cat([mri, rest])
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  HARD NEGATIVE MINER
@@ -821,6 +832,12 @@ def _safe_cache_limit(req_gb, num_workers=1):
         lim = lim / max(1, int(num_workers))
         print(f"  [CacheRAM] per-worker limit={lim:.1f} GB (num_workers={num_workers})")
     return lim
+
+def _worker_threads(n_threads, _worker_id):
+    """DataLoader pins every worker to 1 torch thread. Patch ops are ~8M-voxel elementwise passes, so a lone
+    train worker uses several cores instead (A0: one 1-thread worker set the step time; 2 workers = 2 RAM caches)."""
+    torch.set_num_threads(n_threads)
+
 
 def _clahe_path(path, clahe_dir=None, clahe_mods=None) -> "str | None":
     if clahe_mods is None:
@@ -2391,7 +2408,7 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
 
     model.train()
     totals = defaultdict(float)
-    n_up = 0; n_oom = 0; n_grad_skip = 0
+    n_up = 0; n_oom = 0; n_grad_skip = 0; n_nonfinite = 0; data_s = 0.0
     consecutive_oom = 0; accum_pending = 0; accum_loss_sum = 0.0
     last_loss_val = 0.0; last_gn = 0.0
     c1_hist = []; c4_hist = []
@@ -2442,7 +2459,9 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
         accum_loss_sum = 0.0
         return gn
 
+    t_data = time.perf_counter()
     for bi, (inputs, targets) in enumerate(pbar):
+        data_s += time.perf_counter() - t_data   # time blocked on the DataLoader
         try:
             inputs  = inputs.to(device, non_blocking=non_blocking)
             targets = targets.to(device, non_blocking=non_blocking)
@@ -2451,6 +2470,11 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 loss = criterion(outputs, targets) / ACCUM_STEPS
 
             if not torch.isfinite(loss):
+                n_nonfinite += 1
+                print(f"  [NONFINITE-LOSS] ep{epoch} bi={bi} loss={loss.item()} "
+                      f"inputs_finite={torch.isfinite(inputs).all().item()} "
+                      f"logits_finite={all(torch.isfinite(t).all().item() for t in [outputs[0], *outputs[1]])} "
+                      f"— batch skipped, {accum_pending} pending micro-batch grads dropped")
                 optimizer.zero_grad(set_to_none=True)
                 accum_pending = 0
                 accum_loss_sum = 0.0
@@ -2489,9 +2513,11 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 tot_str = f"/{total_epochs}" if total_epochs else ""
                 nb_str = f"/{n_batches}" if n_batches is not None else ""
                 gn_str = f"{last_gn:.2f}" if math.isfinite(last_gn) else "INF"
-                print(f"[train] ep={epoch}{tot_str} batch={bi+1}{nb_str} "
+                print(f"[train] ep={epoch}{tot_str} batch={bi+1}{nb_str} bs={inputs.shape[0]} "
                       f"loss={last_loss_val:.4f} gn={gn_str} ema={gn_ema:.2f} "
-                      f"elapsed={time.perf_counter()-t_ep_start:.1f}s")
+                      f"lr={optimizer.param_groups[0]['lr']:.2e} "
+                      f"elapsed={time.perf_counter()-t_ep_start:.1f}s data_wait={data_s:.1f}s "
+                      f"skips(oom/nonfinite/grad)={n_oom}/{n_nonfinite}/{n_grad_skip} {_vram()}")
         except torch.cuda.OutOfMemoryError:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -2501,12 +2527,18 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
             accum_loss_sum = 0.0
             n_oom += 1
             consecutive_oom += 1
-            print(f"  [OOM] ep{epoch} bi={bi} skipped (consecutive={consecutive_oom}/{max_consecutive_ooms})")
+            print(f"  [OOM] ep{epoch} bi={bi} skipped (consecutive={consecutive_oom}/{max_consecutive_ooms}) "
+                  f"input={tuple(inputs.shape)} {_vram()}")
             if consecutive_oom >= max_consecutive_ooms:
                 raise RuntimeError(
                     f"Aborting epoch {epoch}: {consecutive_oom} consecutive OutOfMemoryError batches "
                     f"(max={max_consecutive_ooms})"
                 )
+        finally:
+            # Drop this batch's graph before the next forward. A0 ep17: a non-finite-loss batch skipped
+            # backward(), its graph (all saved activations) stayed pinned, and every later forward OOM'd.
+            outputs = loss = None
+            t_data = time.perf_counter()
 
     if accum_pending > 0:
         window_loss = accum_loss_sum / max(1, accum_pending)
@@ -2527,6 +2559,7 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 'struct': 0., 'frag': 0., 'et_b': -1., 'consist': -1.,
                 'dis': -1., 'aux_scale_ep': 0., 'gn_ema': gn_ema,
                 'n_up': n_up, 'n_oom': n_oom, 'n_grad_skip': n_grad_skip,
+                'n_nonfinite': n_nonfinite, 'data_s': data_s,
                 'c1_hist': c1_hist, 'c4_hist': c4_hist})
     return out
 
@@ -2669,20 +2702,13 @@ def log_epoch(epoch, tr, raw, post, prev_raw, prev_post, lr, c4h, c1h, bdiv, aux
     def fmt(v): return f"{v:.4f}" if v>=-0.5 else "  N/A"
     gn=tr.get('gn',0); gn_ema=tr.get('gn_ema',0)
     print(f"\n{SEP}")
-    print(f"  EPOCH {epoch:3d}  │  SegLoss={tr.get('seg',0):.4f}  │  LR={lr:.7f}  │  "
-          f"GradNorm(mean)={gn:.3f}  GN_EMA={gn_ema:.3f}  │  AuxScale={aux_scale:.2f}")
-    print(f"  Aux meta={tr.get('meta',0):.4f}  SupCon={tr.get('supcon',0):.4f}  "
-          f"topo={tr.get('topo',0):.5f}  struct_et={tr.get('struct',0):.5f}  "
-          f"frag_et={tr.get('frag',0):.5f}  ent={tr.get('ent',0):.4f}  BankDiv={bdiv:.3f}")
-    def _fa(k,nd=4):
-        v=tr.get(k,0.)
-        return f"{v:.{nd}f}" if v>=-0.5 else "  N/A (ablated/off)"
-    print(f"  ETBranch={_fa('et_b')}  Consist={_fa('consist',5)}  ETdis={_fa('dis',5)}")
-    print(f"  HNM: neg={len(hard_negative_miner.neg_patches)}  c1={len(hard_negative_miner.c1_patches)}  "
-          f"c3={len(hard_negative_miner.c3_patches)}  c4={len(hard_negative_miner.c4_patches)}")
+    print(f"  EPOCH {epoch:3d}  │  SegLoss={tr.get('seg',0):.4f}  │  LR(next)={lr:.7f}  │  "
+          f"GradNorm(mean)={gn:.3f}  GN_EMA={gn_ema:.3f}  │  updates={tr.get('n_up',0)}  "
+          f"skips(oom/nonfinite/grad)={tr.get('n_oom',0)}/{tr.get('n_nonfinite',0)}/{tr.get('n_grad_skip',0)}  "
+          f"data_wait={tr.get('data_s',0.):.0f}s")
     print(SEP)
     if c4h:  # v17: field name is legacy — actually tracks CC_LABEL sampling hits now
-        h=np.array(c4h); pct=(h<MIN_CLASS_VOXELS_C4).mean()*100
+        h=np.array(c4h); pct=(h<MIN_CLASS_VOXELS_C3).mean()*100
         print(f"  [CC audit] N={len(h)}  mean={h.mean():.0f}  med={np.median(h):.0f}  p10={np.percentile(h,10):.0f}  below_floor={pct:.0f}%")
     if c1h:  # v17: field name is legacy — actually tracks ET_LABEL sampling hits now
         h1=np.array(c1h); print(f"  [ET audit] N={len(h1)}  mean={h1.mean():.0f}  med={np.median(h1):.0f}")
@@ -3201,9 +3227,9 @@ def run_training(train_f, val_f, flags=None, args=None):
 
     print(f"\n  Flags: sigmoid={USE_SIGMOID_HEADS}  et_branch={USE_ET_BRANCH}  "
           f"consistency={USE_CONSISTENCY}  curriculum={USE_ET_CURRICULUM}")
-    print(f"  v13 hyperparams: GRAD_CLIP={GRAD_CLIP}  STAGE1_C3_MUL={STAGE1_C3_SAMPLE_MUL}  "
-          f"ET_CURR_START={ET_CURRICULUM_START}  FOCAL_GAMMA={FOCAL_GAMMA}  "
-          f"STAGE1_EPOCHS={STAGE1_EPOCHS}  WARMUP={WARMUP_EPOCHS}")
+    print(f"  Hyperparams: LR={INITIAL_LR}  WD={WEIGHT_DECAY}  WARMUP={WARMUP_EPOCHS}  GRAD_CLIP={GRAD_CLIP}  "
+          f"PATCH={PATCH_SIZE}  BATCH={BATCH_SIZE}x{ACCUM_STEPS}accum  INIT_FILTERS={INIT_FILTERS}  "
+          f"IN_CHANNELS={IN_CHANNELS}  GRAD_IDX={GRAD_IDX}  CLAHE_MODS={CLAHE_MODS}  TTA={USE_TTA}")
     total_cache_lim = _safe_cache_limit(CACHE_SIZE_GB, num_workers=1)
     val_cache_gb = min(4.0, 0.20 * total_cache_lim)
     train_cache_gb = max(0.5, total_cache_lim - val_cache_gb)
@@ -3221,14 +3247,17 @@ def run_training(train_f, val_f, flags=None, args=None):
         kw = dict(batch_size=BATCH_SIZE, shuffle=sh, num_workers=0, pin_memory=pin_mem, drop_last=dl)
         if n_workers > 0:
             try:
-                ld = DataLoader(ds, **{**kw, 'num_workers': n_workers, 'persistent_workers': True, 'prefetch_factor': 2})
+                n_thr = max(1, min(4, (os.cpu_count() or 2) // (n_workers + 1)))   # cores shared by workers + main
+                ld = DataLoader(ds, **{**kw, 'num_workers': n_workers, 'persistent_workers': True, 'prefetch_factor': 2,
+                                       'worker_init_fn': functools.partial(_worker_threads, n_thr)})
                 _it = iter(ld)
                 del _it
-                print(f"  DataLoader workers={n_workers} persistent=True prefetch=2 ✓")
+                print(f"  DataLoader[{'train' if ds.is_train else 'val'}] workers={n_workers} threads/worker={n_thr} "
+                      f"persistent=True prefetch=2 ✓")
                 return ld
             except Exception as e:
                 print(f"  DataLoader fallback workers=0 ({e})")
-        print("  DataLoader: num_workers=0")
+        print(f"  DataLoader[{'train' if ds.is_train else 'val'}] workers=0 (main process)")
         return DataLoader(ds, **kw)
 
     tld=mk_loader(tds,True,True); vld=mk_loader(vds,False,False,nw=0)
@@ -3308,12 +3337,12 @@ def run_training(train_f, val_f, flags=None, args=None):
 
     _write_status("running", epoch=start - 1, best_score=best_score, last_epoch_seconds=0.0)
 
-    print(f"\n  Start ep={start}→{EPOCHS}  │  v18 DUAL-HEAD CASCADED (memory/throughput fix)  │  "
-          f"CombScore=0.2·WT+0.2·TC+0.2·c3(CC)+0.15·c1(ET)+0.10·c2(NET)+0.15·c4(ED)")
-    print(f"  BATCH_SIZE={BATCH_SIZE}  ACCUM_STEPS={ACCUM_STEPS}  (effective batch={BATCH_SIZE*ACCUM_STEPS}) — "
-          f"reverted from v17's 7/7 after 126/126 batches OOM'd in the v17 Colab run (see V18-1)")
+    print(f"\n  Start ep={start}→{EPOCHS}  │  cache={CACHE_VERSION}  │  "
+          f"CombScore=0.5·mean(6-region lesion Dice)+0.5·mean(6-region lesion NSD) (training proxy, not evaluate.py)")
+    print(f"  BATCH_SIZE={BATCH_SIZE}  ACCUM_STEPS={ACCUM_STEPS}  (effective batch={BATCH_SIZE*ACCUM_STEPS})  │  "
+          f"full-val every {full_interval if full_val_active else 0} ep (best ckpt = best full-val CombScore)")
     print(f"  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement")
-    print(f"  Floor: WT_recall≥{MIN_WT_RECALL_TO_SAVE}  AND  c1/c2/c3 Dice>0 when present  │  "
+    print(f"  Floor (informational): WT_recall≥{MIN_WT_RECALL_TO_SAVE}  AND  c1..c4 Dice>{MIN_C1_DICE_TO_SAVE} when present  │  "
           f"ET_LABEL={ET_LABEL}  NET_LABEL={NET_LABEL}  CC_LABEL={CC_LABEL}  ED_LABEL={ED_LABEL}  TC_LABELS={TC_LABELS}")
     print(f"  CE class weights: {CLS_CE_WEIGHTS}  │  WT_W={WT_LOSS_WEIGHT}  CLS_W={CLS_LOSS_WEIGHT}")
 
@@ -3404,14 +3433,8 @@ def run_training(train_f, val_f, flags=None, args=None):
                             'grad_norm':tr.get('gn',0),'gn_ema':tr.get('gn_ema',0),
                             'et_b_loss':tr.get('et_b',-1.),'consist_loss':tr.get('consist',-1.),
                             'bank_div':bdiv,
-                            'hd95_wt':last_hd95.get('wt_hd95',-1) if last_hd95 else -1})
+                            'hd95_wt':hd95_sum.get('wt_hd95',-1) if full_val_ran else -1})
             log_trend(epoch, history)
-
-            print(f"[EPOCH-SUMMARY] ep={epoch}/{EPOCHS} elapsed={time.perf_counter()-t_ep_start:.1f}s "
-                  f"seg_loss={tr.get('seg',0):.4f} val_loss={post_m.get('loss',0):.4f} "
-                  f"val_dice={post_m.get('dice',0):.4f} wt={pw:.4f} "
-                  f"c1={pc1:.4f} c2={pc2:.4f} c3={pc3:.4f} c4={pc4:.4f} "
-                  f"score={cs:.4f} lr={lr:.6f}")
 
             if full_val_active:
                 if full_val_ran:
@@ -3457,7 +3480,8 @@ def run_training(train_f, val_f, flags=None, args=None):
                     else:
                         pat += elapsed_eps
                     if not fok:
-                        print(f"  Floor not met (full-vol WT_rec={drv_pwr:.3f} c1={drv_pc1:.3f})")
+                        print(f"  Floor not met (full-vol WT_rec={drv_pwr:.3f} c1={drv_pc1:.3f} c2={drv_cd.get('c2', -1.0):.3f} "
+                              f"c3={drv_pc3:.3f} c4={drv_cd.get('c4', -1.0):.3f})")
             else:
                 if max(0., rw) > prw + LR_PLATEAU_MIN_DELTA:
                     prw = max(0., rw); plt_cnt = 0
@@ -3489,7 +3513,18 @@ def run_training(train_f, val_f, flags=None, args=None):
                     print(f"  ✓ Best Score={best_score:.4f}  WT_rec={pwr:.4f}  c1={pc1:.4f}  c3/ET={pc3:.4f}")
                 else:
                     pat += 1
-                if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f})")
+                if not fok: print(f"  Floor not met (WT_rec={pwr:.3f} c1={pc1:.3f} c2={pc2:.3f} c3={pc3:.3f} c4={pc4:.3f})")
+
+            score_src = "full" if full_val_ran else "patch"
+            print(f"[EPOCH-SUMMARY] ep={epoch}/{EPOCHS} elapsed={time.perf_counter()-t_ep_start:.1f}s "
+                  f"(train={train_seconds:.0f}s val={val_seconds:.0f}s full_val={hd95_seconds:.0f}s "
+                  f"data_wait={tr.get('data_s', 0.):.0f}s) "
+                  f"seg_loss={tr.get('seg',0):.4f} val_loss={post_m.get('loss',0):.4f} "
+                  f"val_dice={post_m.get('dice',0):.4f} wt={pw:.4f} "
+                  f"c1={pc1:.4f} c2={pc2:.4f} c3={pc3:.4f} c4={pc4:.4f} "
+                  f"score={cs:.4f} score_src={score_src} best={best_score:.4f}({'full' if full_val_active else 'patch'}) since_best={pat}ep "
+                  f"lr={lr:.6f} updates={tr.get('n_up',0)} "
+                  f"skips(oom/nonfinite/grad)={tr.get('n_oom',0)}/{tr.get('n_nonfinite',0)}/{tr.get('n_grad_skip',0)} {_vram()}")
 
             if SNAPSHOT_EVERY > 0 and (epoch % SNAPSHOT_EVERY == 0 or epoch == EPOCHS):
                 snap_path = os.path.join(os.path.dirname(MODEL_SAVE_PATH) or '.', "snapshots", f"ep{epoch:03d}.pt")
@@ -3548,6 +3583,7 @@ def run_training(train_f, val_f, flags=None, args=None):
                 "gn_ema": float(tr.get('gn_ema', 0.0)),
                 "val_dice_mean": float(post_m.get('dice', 0.0)),
                 "combined_score": float(cs),
+                "score_source": score_src,
                 "floor_ok": bool(fok),
                 "raw_wt": float(rw),
                 "post_wt": float(pw),
@@ -3563,11 +3599,11 @@ def run_training(train_f, val_f, flags=None, args=None):
                 "dice_cc": float(pc3),
                 "dice_ed": float(pc4),
                 "wt_nsd": float(nsd),
-                "hd95_wt": float(last_hd95.get('wt_hd95', -1.0)) if last_hd95 else -1.0,
-                "hd95_c1": float(last_hd95.get('c1_hd95', -1.0)) if last_hd95 else -1.0,
-                "hd95_c2": float(last_hd95.get('c2_hd95', -1.0)) if last_hd95 else -1.0,
-                "hd95_c3": float(last_hd95.get('c3_hd95', -1.0)) if last_hd95 else -1.0,
-                "hd95_c4": float(last_hd95.get('c4_hd95', -1.0)) if last_hd95 else -1.0,
+                "hd95_wt": float(hd95_sum.get('wt_hd95', -1.0)) if full_val_ran else None,
+                "hd95_c1": float(hd95_sum.get('c1_hd95', -1.0)) if full_val_ran else None,
+                "hd95_c2": float(hd95_sum.get('c2_hd95', -1.0)) if full_val_ran else None,
+                "hd95_c3": float(hd95_sum.get('c3_hd95', -1.0)) if full_val_ran else None,
+                "hd95_c4": float(hd95_sum.get('c4_hd95', -1.0)) if full_val_ran else None,
                 "full_val_ran": full_val_ran,
                 "full_wt_lesion_dice": float(hlm.get('WT_lesion_dice', -1.0)) if full_val_ran else None,
                 "full_tc_lesion_dice": float(hlm.get('TC_lesion_dice', -1.0)) if full_val_ran else None,
@@ -3585,6 +3621,8 @@ def run_training(train_f, val_f, flags=None, args=None):
                 "n_updates": int(tr.get('n_up', 0)),
                 "n_oom_skipped": int(tr.get('n_oom', 0)),
                 "n_grad_skipped": int(tr.get('n_grad_skip', 0)),
+                "n_nonfinite_skipped": int(tr.get('n_nonfinite', 0)),
+                "data_wait_seconds": round(float(tr.get('data_s', 0.0)), 3),
                 "cache_hits": int(t_hits + v_hits),
                 "cache_misses": int(t_misses + v_misses),
                 "cache_evictions": int(t_evict + v_evict),
@@ -3663,8 +3701,8 @@ def run_alignment_self_check():
     assert p.min() >= 0 and p.max() <= 1, 'probs must be in [0,1]'
 
     # 2) Model end-to-end shapes — TUPLE output for v16 dual-head
-    m = UNet3D(in_ch=5, f=8, use_sigmoid=True).train()
-    x = torch.randn(1, 5, 16, 16, 16)
+    m = UNet3D(in_ch=IN_CHANNELS, f=8, use_sigmoid=True, grad_idx=GRAD_IDX).train()
+    x = torch.randn(1, IN_CHANNELS, 16, 16, 16)
     lbl_b = torch.zeros(1, 16, 16, 16, dtype=torch.long)
     lbl_b[0, 4:8, 4:8, 4:8] = ET_LABEL   # some FG voxels
     outs, aux = m(x, lbl=lbl_b)
@@ -4053,6 +4091,9 @@ def _tee_output(path: str) -> None:
     log_f = open(path, "a", buffering=1, encoding="utf-8")
     sys.stdout = _TeeStream(sys.stdout, log_f)
     sys.stderr = _TeeStream(sys.stderr, log_f)
+    # train.log appends across resumes: mark where this process starts so older lines read as history
+    print(f"\n{'=' * 100}\n  SESSION START {_utc_now_iso()}  pid={os.getpid()}  "
+          f"(lines above this marker are from earlier sessions of this run)\n{'=' * 100}")
 
 
 def _write_run_config(args, out_dir: str) -> str:

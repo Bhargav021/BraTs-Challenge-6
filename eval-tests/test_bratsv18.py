@@ -665,6 +665,54 @@ def test_zero_update_epoch_fail_fast_updates_status_failed(brats_mod, tmp_path, 
     assert "Zero optimizer updates" in status_obj["error"]
 
 
+def test_nonfinite_loss_batch_releases_graph_no_oom_cascade(brats_mod):
+    """A0 ep17 crash on CPU: a non-finite-loss batch skipped backward() but its locals kept the whole
+    autograd graph (every saved activation) alive, so each later forward OOM'd until the 5-OOM abort."""
+    import weakref
+
+    class GpuBudgetProbe(torch.nn.Module):
+        """Fits one batch of activations: raises OOM while the previous batch's activations are still held."""
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv3d(4, 5, 1)
+            self.prev = lambda: None
+
+        def forward(self, x, lbl=None):
+            if self.prev() is not None:
+                raise torch.cuda.OutOfMemoryError("simulated: previous batch activations still resident")
+            h = self.conv(x)
+            self.prev = weakref.ref(h)  # only the autograd graph (h*h saves h) keeps h alive
+            cls = h * h
+            return (cls[:, :1], [cls]), {}
+
+    calls = {"n": 0}
+
+    def crit(outputs, _targets):
+        calls["n"] += 1
+        loss = outputs[1][0].mean()
+        return loss * float("nan") if calls["n"] == 2 else loss
+
+    model = GpuBudgetProbe()
+    loader = [(torch.randn(1, 4, 4, 4, 4), torch.zeros(1, 4, 4, 4, dtype=torch.long)) for _ in range(8)]
+    cpu = torch.device("cpu")
+    out = brats_mod.train_epoch(model, loader, torch.optim.SGD(model.parameters(), lr=0.01), crit,
+                                brats_mod._make_grad_scaler(cpu), cpu, 1, total_epochs=1, max_consecutive_ooms=5)
+    assert (out["n_oom"], out["n_nonfinite"], out["n_up"]) == (0, 1, 7)
+
+
+def test_metrics_rows_carry_no_stale_hd95_and_label_score_source(brats_mod, tmp_path, monkeypatch):
+    # full-val on ep 2 and 4 only: ep 1 and 3 rows must not repeat an earlier epoch's HD95
+    files = [str(p) for p in _populate_synthetic_dataset(tmp_path / "data_stale", n_valid=3, include_skull_stripped=False)]
+    for k, v in dict(EPOCHS=4, HD95_EVAL_INTERVAL=2, FULL_VAL_INTERVAL=None, HD95_SKIP_EP1=True,
+                     EARLY_STOPPING_PATIENCE=10).items():
+        monkeypatch.setattr(brats_mod, k, v)
+    brats_mod.run_training(files[:2], files[2:])
+    rows = [json.loads(l) for l in Path(brats_mod.METRICS_PATH).read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert [r["full_val_ran"] for r in rows] == [False, True, False, True]
+    assert [r["hd95_wt"] is None for r in rows] == [True, False, True, False]
+    assert [r["score_source"] for r in rows] == ["patch", "full", "patch", "full"]
+
+
 # ---------------------------------------------------------------------------
 # 9. Atomic Checkpoint Save & Atomic Drive Copy
 # ---------------------------------------------------------------------------

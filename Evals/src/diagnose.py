@@ -21,7 +21,7 @@ CLASSES = ("ET", "NET", "CC", "ED")
 
 _RE = {
     "train": re.compile(r"^\[train\] ep=(\d+)\S* batch=(\d+)"),
-    "epoch": re.compile(r"EPOCH\s+(\d+)\s+│.*AuxScale=([\d.]+)"),
+    "epoch": re.compile(r"EPOCH\s+(\d+)\s+│(?:.*AuxScale=([\d.]+))?"),
     "kv": re.compile(r"(\w+)=([-+]?[\d.]+(?:e[-+]?\d+)?)"),
     "guard": re.compile(r"\[GRAD-GUARD\] ep(\d+): gn=(INF|[\d.]+)"),
     "ckpt": re.compile(r"\[ckpt-local\] ep=(\d+)\s+([\d.]+) MB"),
@@ -50,7 +50,10 @@ def _parse_log(lines: list) -> tuple:
             last = (int(m.group(1)), int(m.group(2)))
         elif m := _RE["epoch"].search(line):
             cur = int(m.group(1))
-            ep.setdefault(cur, {})["aux_scale"] = float(m.group(2))
+            if m.group(2):  # logs before 2026-12-20 only; v18 aux losses are off
+                ep.setdefault(cur, {})["aux_scale"] = float(m.group(2))
+            else:
+                ep.setdefault(cur, {})
         elif line.lstrip().startswith("Aux meta=") and (e := cur or (last and last[0])):
             ep.setdefault(e, {})["aux"] = {k: float(v) for k, v in _RE["kv"].findall(line)}
         elif m := _RE["guard"].search(line):
@@ -183,7 +186,7 @@ def l04_floor_fooled(c: dict) -> list:
 def l06_hd95_stale(c: dict) -> list:
     rows = c["run"]["rows"]
     stale = [b["epoch"] for a, b in zip(rows, rows[1:])
-             if b.get("hd95_seconds") == 0 and b.get("hd95_wt", -1) != -1 and b.get("hd95_wt") == a.get("hd95_wt")]
+             if b.get("hd95_seconds") == 0 and b.get("hd95_wt", -1) not in (-1, None) and b.get("hd95_wt") == a.get("hd95_wt")]
     if stale:  # >= 2 consecutive rows with the same value and no HD95 compute time
         return [F("L06", "EVAL", "med", "HD95 values carried forward, not recomputed",
                   [f"hd95_wt identical with hd95_seconds=0 at epochs {stale}"], ["metric_row", "last_hd95"],
