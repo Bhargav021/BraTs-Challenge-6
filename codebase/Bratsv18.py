@@ -246,7 +246,7 @@ v13 FIXES (on top of all v12 fixes):
 # ─── stdlib / third-party ────────────────────────────────────────────────────
 import argparse, gc, hashlib, json as _json, math, os, glob, random, shlex, signal, subprocess, sys, time, warnings
 import shutil as _shutil, tempfile as _tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from collections import OrderedDict, defaultdict
 
 import numpy as np
@@ -254,6 +254,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import Dataset, DataLoader
 from torch.amp import autocast, GradScaler
 from scipy import ndimage
@@ -316,7 +318,12 @@ STATUS_PATH       = "/content/drive/MyDrive/status_v18.json"
 STAGE_DIR         = "/content/InputScans_Final"
 RESUME_FROM_CHECKPOINT = False
 RESUME_CHECKPOINT_PATH = LOCAL_CKPT_PATH
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# torchrun (Kaggle 2xT4) sets these: one process per GPU. A plain `python -m src.train` run is rank 0 of a world of 1.
+RANK = int(os.environ.get("RANK", 0))
+WORLD = int(os.environ.get("WORLD_SIZE", 1))
+LOCAL_RANK = int(os.environ.get("LOCAL_RANK", 0))
+_EPOCH_PG = None   # CPU group for the epoch-end hand-off (_init_distributed)
+DEVICE = torch.device((f"cuda:{LOCAL_RANK}" if WORLD > 1 else "cuda") if torch.cuda.is_available() else "cpu")
 
 DEFAULT_EXCLUDE_IDS = ["BraTS-PED-00024-000.pt", "BraTS-PED-00098-000.pt"]
 HD95_SKIP_EP1            = False
@@ -355,6 +362,104 @@ def _vram():
     g = 1024 ** 3
     return (f"vram={torch.cuda.memory_allocated() / g:.1f}/{torch.cuda.memory_reserved() / g:.1f}"
             f"/{torch.cuda.max_memory_allocated() / g:.1f}GB")
+
+
+def _is_dist():
+    return dist.is_available() and dist.is_initialized()
+
+
+def _init_distributed():
+    """One process per GPU under torchrun (WORLD_SIZE>1). No-op for a plain single-process run."""
+    global _EPOCH_PG
+    if WORLD <= 1 or _is_dist():
+        return
+    if torch.cuda.is_available():
+        torch.cuda.set_device(LOCAL_RANK)
+    dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo", timeout=timedelta(minutes=20))
+    # Rank 0 validates alone (full-val can take 20+ min) while the other ranks wait. They wait on this CPU group with a
+    # long timeout, so the 20-min NCCL timeout above stays short enough to catch a real hang in a training collective.
+    _EPOCH_PG = dist.new_group(backend="gloo", timeout=timedelta(hours=4))
+
+
+def _ddp(model):
+    """DDP wrapper for the training forward only. Validation and checkpoints use the bare model: no 'module.' keys."""
+    if not _is_dist():
+        return model
+    return DDP(model, device_ids=[LOCAL_RANK] if DEVICE.type == "cuda" else None, broadcast_buffers=False)
+
+
+def _rank_codes(code, device):
+    """Every rank's batch status (0 ok, 1 non-finite loss, 2 forward OOM). A skip on one rank must skip on all:
+    a rank that skips backward while another runs it leaves the gradient all-reduce waiting forever."""
+    if not _is_dist():
+        return [code]
+    t = torch.tensor([code], device=device)
+    out = [torch.zeros_like(t) for _ in range(WORLD)]
+    dist.all_gather(out, t)
+    return [int(x) for x in out]
+
+
+def _sync_epoch_end(opt, plateau_state, stop):
+    """Rank 0 alone validates. Send what validation feeds back into training (LR plateau, early stop) to the others."""
+    if not _is_dist():
+        return stop
+    obj = [(bool(stop), plateau_state["mul"], [g["lr"] for g in opt.param_groups])]
+    dist.broadcast_object_list(obj, src=0, group=_EPOCH_PG)
+    stop, plateau_state["mul"], lrs = obj[0]
+    for g, lr in zip(opt.param_groups, lrs):
+        g["lr"] = lr
+    return stop
+
+
+def _ev(msg):
+    """Event line: rank 0 prints to stdout (train.log); other ranks print to stderr (console log) with a rank tag."""
+    if RANK == 0:
+        print(msg)
+    else:
+        print(f"[rank{RANK}]{msg}", file=sys.stderr, flush=True)
+
+
+class _SyncedOOM(torch.cuda.OutOfMemoryError):
+    """A forward OOM on some rank, agreed by every rank before backward: safe to skip on all of them."""
+
+
+class _ShardSampler(torch.utils.data.Sampler):
+    """Fixed case shard per rank, reshuffled each epoch. Each rank's RAM cache then holds only its own cases
+    (two caches of all 220 cases would not fit Kaggle's 29 GB). Padded so every rank runs the same batch count."""
+
+    def __init__(self, n_cases, pps, rank, world, seed=0):
+        if n_cases < world:   # an empty shard would leave the other ranks alone in the gradient all-reduce
+            raise ValueError(f"{n_cases} train cases cannot be sharded over {world} ranks")
+        cases = list(range(rank, n_cases, world))
+        cases += cases[: -(-n_cases // world) - len(cases)]
+        self.idx = [c * pps + k for c in cases for k in range(pps)]
+        self.seed, self.epoch = seed, 0
+
+    def set_epoch(self, epoch):
+        self.epoch = epoch
+
+    def __len__(self):
+        return len(self.idx)
+
+    def __iter__(self):
+        g = torch.Generator().manual_seed(self.seed + self.epoch)
+        return iter([self.idx[i] for i in torch.randperm(len(self.idx), generator=g).tolist()])
+
+
+def _batch_layout_note(prev_args):
+    """Compare the resumed run's batch layout with this one. The effective batch must not change mid-run."""
+    if not prev_args:
+        return None
+    pb, pa, pw = (int(prev_args.get(k, d)) for k, d in
+                  (("batch_size", BATCH_SIZE), ("accum_steps", ACCUM_STEPS), ("world_size", 1)))
+    if (pb, pa, pw) == (BATCH_SIZE, ACCUM_STEPS, WORLD):
+        return None
+    before, after = pb * pa * pw, BATCH_SIZE * ACCUM_STEPS * WORLD
+    if before != after:
+        raise ValueError(f"resume changes the effective batch {before} → {after} ({pb}x{pa} world {pw} → "
+                         f"{BATCH_SIZE}x{ACCUM_STEPS} world {WORLD}); set --accum-steps to keep it")
+    return (f"[RESUME] batch layout {pb}x{pa} (world {pw}) → {BATCH_SIZE}x{ACCUM_STEPS} (world {WORLD}), "
+            f"effective batch {before} → {after}")
 
 
 def _utc_now_iso():
@@ -2463,18 +2568,29 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
     for bi, (inputs, targets) in enumerate(pbar):
         data_s += time.perf_counter() - t_data   # time blocked on the DataLoader
         try:
-            inputs  = inputs.to(device, non_blocking=non_blocking)
-            targets = targets.to(device, non_blocking=non_blocking)
-            with autocast(device_type=device.type, enabled=use_amp):
-                outputs, _ = model(inputs, lbl=targets)   # list of DS logits
-                loss = criterion(outputs, targets) / ACCUM_STEPS
+            try:
+                inputs  = inputs.to(device, non_blocking=non_blocking)
+                targets = targets.to(device, non_blocking=non_blocking)
+                with autocast(device_type=device.type, enabled=use_amp):
+                    outputs, _ = model(inputs, lbl=targets)   # list of DS logits
+                    loss = criterion(outputs, targets) / ACCUM_STEPS
+                code = 0 if torch.isfinite(loss) else 1
+            except torch.cuda.OutOfMemoryError:
+                if not _is_dist():
+                    raise
+                outputs = loss = None
+                code = 2
+            codes = _rank_codes(code, device)   # [code] without DDP; with DDP every rank decides the same way
+            if 2 in codes:
+                raise _SyncedOOM(f"forward OOM on rank(s) {[r for r, c in enumerate(codes) if c == 2]}")
 
-            if not torch.isfinite(loss):
+            if any(codes):
                 n_nonfinite += 1
-                print(f"  [NONFINITE-LOSS] ep{epoch} bi={bi} loss={loss.item()} "
-                      f"inputs_finite={torch.isfinite(inputs).all().item()} "
-                      f"logits_finite={all(torch.isfinite(t).all().item() for t in [outputs[0], *outputs[1]])} "
-                      f"— batch skipped, {accum_pending} pending micro-batch grads dropped")
+                if RANK == 0 or codes[RANK]:
+                    _ev(f"  [NONFINITE-LOSS] ep{epoch} bi={bi} ranks={[r for r, c in enumerate(codes) if c]} "
+                        f"loss={loss.item()} inputs_finite={torch.isfinite(inputs).all().item()} "
+                        f"logits_finite={all(torch.isfinite(t).all().item() for t in [outputs[0], *outputs[1]])} "
+                        f"— batch skipped, {accum_pending} pending micro-batch grads dropped")
                 optimizer.zero_grad(set_to_none=True)
                 accum_pending = 0
                 accum_loss_sum = 0.0
@@ -2505,7 +2621,7 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                                      gn=f'{gn:.2f}' if math.isfinite(gn) else 'INF',
                                      ema=f'{gn_ema:.2f}')
 
-            if (not is_tty) and (
+            if (not is_tty) and RANK == 0 and (
                 bi == 0
                 or (log_batch_interval > 0 and (bi + 1) % log_batch_interval == 0)
                 or (n_batches is not None and (bi + 1) == n_batches)
@@ -2518,7 +2634,13 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                       f"lr={optimizer.param_groups[0]['lr']:.2e} "
                       f"elapsed={time.perf_counter()-t_ep_start:.1f}s data_wait={data_s:.1f}s "
                       f"skips(oom/nonfinite/grad)={n_oom}/{n_nonfinite}/{n_grad_skip} {_vram()}")
-        except torch.cuda.OutOfMemoryError:
+        except torch.cuda.OutOfMemoryError as e:
+            if _is_dist() and not isinstance(e, _SyncedOOM):
+                raise RuntimeError(
+                    f"backward OOM (or OOM in the optimizer step) on rank {RANK} under DDP: the other ranks may be "
+                    f"inside the gradient all-reduce, so this batch cannot be skipped safely. Aborting; the next "
+                    f"launch resumes from the last epoch checkpoint."
+                ) from e
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             gc.collect()
@@ -2527,8 +2649,8 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
             accum_loss_sum = 0.0
             n_oom += 1
             consecutive_oom += 1
-            print(f"  [OOM] ep{epoch} bi={bi} skipped (consecutive={consecutive_oom}/{max_consecutive_ooms}) "
-                  f"input={tuple(inputs.shape)} {_vram()}")
+            _ev(f"  [OOM] ep{epoch} bi={bi} skipped (consecutive={consecutive_oom}/{max_consecutive_ooms}) "
+                f"input={tuple(inputs.shape)} {_vram()} cause={str(e)[:120]}")
             if consecutive_oom >= max_consecutive_ooms:
                 raise RuntimeError(
                     f"Aborting epoch {epoch}: {consecutive_oom} consecutive OutOfMemoryError batches "
@@ -2553,6 +2675,10 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
 
     _gn_ema_state['ema'] = gn_ema
     _gn_ema_state['seeded'] = seeded
+    if _is_dist():   # epoch seg loss over every rank's samples, not rank 0's half (grad norms are already identical)
+        t = torch.tensor([totals['seg']], device=device, dtype=torch.float64)
+        dist.all_reduce(t)
+        totals['seg'] = t.item() / WORLD
     n = max(1, n_up)
     out = {k: v / n for k, v in totals.items()}
     out.update({'meta': 0., 'supcon': 0., 'topo': 0., 'ent': 0.,
@@ -3228,9 +3354,9 @@ def run_training(train_f, val_f, flags=None, args=None):
     print(f"\n  Flags: sigmoid={USE_SIGMOID_HEADS}  et_branch={USE_ET_BRANCH}  "
           f"consistency={USE_CONSISTENCY}  curriculum={USE_ET_CURRICULUM}")
     print(f"  Hyperparams: LR={INITIAL_LR}  WD={WEIGHT_DECAY}  WARMUP={WARMUP_EPOCHS}  GRAD_CLIP={GRAD_CLIP}  "
-          f"PATCH={PATCH_SIZE}  BATCH={BATCH_SIZE}x{ACCUM_STEPS}accum  INIT_FILTERS={INIT_FILTERS}  "
+          f"PATCH={PATCH_SIZE}  BATCH={BATCH_SIZE}x{ACCUM_STEPS}accum x{WORLD}rank  INIT_FILTERS={INIT_FILTERS}  "
           f"IN_CHANNELS={IN_CHANNELS}  GRAD_IDX={GRAD_IDX}  CLAHE_MODS={CLAHE_MODS}  TTA={USE_TTA}")
-    total_cache_lim = _safe_cache_limit(CACHE_SIZE_GB, num_workers=1)
+    total_cache_lim = _safe_cache_limit(CACHE_SIZE_GB, num_workers=1) / WORLD   # every rank sees the same free RAM
     val_cache_gb = min(4.0, 0.20 * total_cache_lim)
     train_cache_gb = max(0.5, total_cache_lim - val_cache_gb)
     ds_cls = CacheV2Dataset if CACHE_VERSION == "v2" else ImprovedBraTSDataset
@@ -3244,16 +3370,19 @@ def run_training(train_f, val_f, flags=None, args=None):
             raise ValueError("Cannot create DataLoader for empty dataset")
         n_workers = NUM_WORKERS if nw is None else nw
         pin_mem = (DEVICE.type == 'cuda')
-        kw = dict(batch_size=BATCH_SIZE, shuffle=sh, num_workers=0, pin_memory=pin_mem, drop_last=dl)
+        smp = _ShardSampler(len(ds.files), ds.pps, RANK, WORLD) if (_is_dist() and ds.is_train) else None
+        kw = dict(batch_size=BATCH_SIZE, shuffle=sh and smp is None, sampler=smp, num_workers=0,
+                  pin_memory=pin_mem, drop_last=dl)
         if n_workers > 0:
             try:
-                n_thr = max(1, min(4, (os.cpu_count() or 2) // (n_workers + 1)))   # cores shared by workers + main
+                # cores shared by every rank's workers + main processes
+                n_thr = max(1, min(4, (os.cpu_count() or 2) // (WORLD * (n_workers + 1))))
                 ld = DataLoader(ds, **{**kw, 'num_workers': n_workers, 'persistent_workers': True, 'prefetch_factor': 2,
                                        'worker_init_fn': functools.partial(_worker_threads, n_thr)})
                 _it = iter(ld)
                 del _it
                 print(f"  DataLoader[{'train' if ds.is_train else 'val'}] workers={n_workers} threads/worker={n_thr} "
-                      f"persistent=True prefetch=2 ✓")
+                      f"persistent=True prefetch=2 sampler={'shard' if smp else 'shuffle'} ✓")
                 return ld
             except Exception as e:
                 print(f"  DataLoader fallback workers=0 ({e})")
@@ -3311,6 +3440,14 @@ def run_training(train_f, val_f, flags=None, args=None):
         pat=st['patience']; plt_cnt=st['plateau_count']; prw=st['prev_raw_wt']; history=st['history']
         plateau_state['mul'] = float(st.get('lr_plateau_mul', 1.0))
         last_full_val_ep = int(st.get('last_full_val_ep', start - 1))
+        # The best file is written before the epoch's resume checkpoint. A kill in between leaves it ahead of the
+        # checkpoint's best_score: keep the higher one so the re-run epoch cannot replace it with a worse model.
+        if os.path.exists(MODEL_SAVE_PATH):
+            file_best = float(torch.load(MODEL_SAVE_PATH, map_location='cpu', weights_only=False).get('combined_score', -1.0))
+            if file_best > best_score:
+                print(f"  [RESUME] best file score {file_best:.4f} > checkpoint best {best_score:.4f}: keeping the file's")
+                best_score = file_best
+    train_model = _ddp(model)   # after the resume load; DDP broadcasts rank 0's weights to the other ranks
 
     full_interval = HD95_EVAL_INTERVAL if FULL_VAL_INTERVAL is None else FULL_VAL_INTERVAL
     raw_max_cases = HD95_EVAL_N_CASES if FULL_VAL_MAX_CASES is None else FULL_VAL_MAX_CASES
@@ -3318,9 +3455,12 @@ def run_training(train_f, val_f, flags=None, args=None):
     full_val_active = (full_interval is not None and full_interval > 0)
 
     started_at = _utc_now_iso()
-    _atomic_write_text(PID_PATH, f"{os.getpid()}\n")
+    if RANK == 0:
+        _atomic_write_text(PID_PATH, f"{os.getpid()}\n")
 
     def _write_status(status_val, **extra):
+        if RANK != 0:   # rank 0 owns every run file
+            return
         st_obj = {
             "status": status_val,
             "pid": os.getpid(),
@@ -3339,7 +3479,8 @@ def run_training(train_f, val_f, flags=None, args=None):
 
     print(f"\n  Start ep={start}→{EPOCHS}  │  cache={CACHE_VERSION}  │  "
           f"CombScore=0.5·mean(6-region lesion Dice)+0.5·mean(6-region lesion NSD) (training proxy, not evaluate.py)")
-    print(f"  BATCH_SIZE={BATCH_SIZE}  ACCUM_STEPS={ACCUM_STEPS}  (effective batch={BATCH_SIZE*ACCUM_STEPS})  │  "
+    print(f"  BATCH_SIZE={BATCH_SIZE}  ACCUM_STEPS={ACCUM_STEPS}  ranks={WORLD}  "
+          f"(effective batch={BATCH_SIZE*ACCUM_STEPS*WORLD})  │  "
           f"full-val every {full_interval if full_val_active else 0} ep (best ckpt = best full-val CombScore)")
     print(f"  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement")
     print(f"  Floor (informational): WT_recall≥{MIN_WT_RECALL_TO_SAVE}  AND  c1..c4 Dice>{MIN_C1_DICE_TO_SAVE} when present  │  "
@@ -3361,15 +3502,22 @@ def run_training(train_f, val_f, flags=None, args=None):
 
             stg = get_training_stage(epoch, EPOCHS)
             tds.set_epoch(epoch, curriculum=USE_ET_CURRICULUM, training_stage=stg)
+            if hasattr(tld.sampler, 'set_epoch'):
+                tld.sampler.set_epoch(epoch)
             if hasattr(model, 'training_stage'): model.training_stage = stg
             aux_scale = min(1., (epoch - 1) / max(1, AUX_WARMUP_EPOCHS))
 
             t_tr_start = time.perf_counter()
-            tr = train_epoch(model, tld, opt, crit, scaler, DEVICE, epoch, USE_ET_BRANCH, USE_CONSISTENCY,
+            tr = train_epoch(train_model, tld, opt, crit, scaler, DEVICE, epoch, USE_ET_BRANCH, USE_CONSISTENCY,
                              total_epochs=EPOCHS, _gn_ema_state=gn_ema_state,
                              log_batch_interval=LOG_BATCH_INTERVAL,
                              max_consecutive_ooms=MAX_CONSECUTIVE_OOMS)
             train_seconds = time.perf_counter() - t_tr_start
+            if RANK != 0:   # rank 0 validates, logs and saves; the other ranks wait for its LR and stop decisions
+                sched.step()
+                if _sync_epoch_end(opt, plateau_state, False):
+                    break
+                continue
 
             t_val_start = time.perf_counter()
             raw_m, post_m = validate(model, vld, crit, DEVICE, use_tta=USE_TTA and epoch > TTA_START)
@@ -3657,7 +3805,9 @@ def run_training(train_f, val_f, flags=None, args=None):
                     return
 
             prev_raw = raw_m; prev_post = post_m
-            if EARLY_STOPPING_PATIENCE > 0 and pat >= EARLY_STOPPING_PATIENCE:
+            stop = EARLY_STOPPING_PATIENCE > 0 and pat >= EARLY_STOPPING_PATIENCE
+            _sync_epoch_end(opt, plateau_state, stop)
+            if stop:
                 completion_reason = "early_stopping"
                 print(f"\n  Early stop (patience={EARLY_STOPPING_PATIENCE})")
                 break
@@ -3900,6 +4050,9 @@ def _apply_cli_config(args):
             if bad := [m for m in mods if m not in MODS]:
                 raise ValueError(f"{flag}: unknown modality {bad}, expected {list(MODS)}")
     apply_input_spec({"cache": args.cache, "grad_idx": tuple(MODS.index(m) for m in grad), "clahe_mods": clahe}, args.clahe_dir)
+    if WORLD > 1 and (args.stage_local or args.exit_on_slow_epoch):
+        raise ValueError("--stage-local and --exit-on-slow-epoch are single-process only (every rank would stage or "
+                         "exit on its own); under torchrun, stage the data before launch")
 
     DATA_DIR = args.data_dir
     STAGE_DIR = args.stage_dir
@@ -4116,6 +4269,7 @@ def _write_run_config(args, out_dir: str) -> str:
         "git_sha": git_sha,
         "script_sha256": script_sha256,
         "input_spec": input_spec(),
+        "world_size": WORLD,
         "started_at": _utc_now_iso(),
     }
     _atomic_write_json(path, payload)
@@ -4142,9 +4296,20 @@ def main(argv=None):
         )
         sys.exit(2)
 
+    _init_distributed()
     _apply_cli_config(args)
-    if args.output_dir:
+    if RANK != 0:   # rank 0 alone writes train.log and the run files; other ranks keep stderr (events, tracebacks)
+        sys.stdout = open(os.devnull, "w")
+    elif args.output_dir:
         _tee_output(os.path.join(args.output_dir, "train.log"))
+        prev_cfg = os.path.join(args.output_dir, "run_config.json")
+        if (not args.no_resume and os.path.exists(prev_cfg)
+                and any(os.path.exists(c) for c in (LOCAL_CKPT_PATH, DRIVE_CKPT_PATH))):
+            with open(prev_cfg, encoding="utf-8") as f:
+                prev = _json.load(f)
+            note = _batch_layout_note({**prev.get("args", {}), "world_size": prev.get("world_size", 1)})
+            if note:
+                print(f"  {note}")
         _write_run_config(args, args.output_dir)
 
     if args.alignment_check_only:
@@ -4217,6 +4382,8 @@ def main(argv=None):
         print(f"  [DEBUG] EPOCHS={EPOCHS}  CALIBRATE_L4={CALIBRATE_L4}  HD95_INTERVAL={HD95_EVAL_INTERVAL}  SKIP_EP1_HD95={HD95_SKIP_EP1}")
 
     run_training(train_f, val_f, flags=None, args=args)
+    if _is_dist():
+        dist.destroy_process_group()
 
 if __name__=='__main__':
     main()

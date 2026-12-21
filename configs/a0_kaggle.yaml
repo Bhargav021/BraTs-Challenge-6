@@ -1,0 +1,12 @@
+# ADR-001 arm A0 on Kaggle 2xT4: DDP, one process per GPU, started by scripts/kaggle/kaggle_train.py as
+# `torchrun --standalone --nproc_per_node=2 -m src.train --config configs/a0_kaggle.yaml --data-dir <cache>`.
+# Same arm as configs/a0_cache_v2.yaml. Effective batch 1 patch x 3 accum x 2 GPUs = 6, the Colab L4 value (2 x 3).
+# Resumes the Colab run: the launcher copies its run folder into output_dir before training starts.
+cache: v2
+data_dir: /kaggle/input/brats-cache-v2-a0
+splits_file: configs/splits.json
+output_dir: /kaggle/working/a0_cache_v2
+epochs: 120
+batch_size: 1
+accum_steps: 3
+num_workers: 1
