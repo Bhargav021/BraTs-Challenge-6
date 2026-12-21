@@ -1,0 +1,324 @@
+[
+ {
+  "id": "L06",
+  "bucket": "EVAL",
+  "severity": "med",
+  "title": "HD95 values carried forward, not recomputed",
+  "evidence": [
+   "hd95_wt identical with hd95_seconds=0 at epochs [2, 4, 5, 7, 8, 10, 11]"
+  ],
+  "search": [
+   "metric_row",
+   "last_hd95"
+  ],
+  "next": "Write null when full-volume eval did not run."
+ },
+ {
+  "id": "S06:CC",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "CC ground truth has many tiny components",
+  "evidence": [
+   "26/35 CC GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:ED",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "ED ground truth has many tiny components",
+  "evidence": [
+   "11/20 ED GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:ET",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "ET ground truth has many tiny components",
+  "evidence": [
+   "18/44 ET GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:TC",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "TC ground truth has many tiny components",
+  "evidence": [
+   "20/62 TC GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:WT",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "WT ground truth has many tiny components",
+  "evidence": [
+   "19/61 WT GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S07:CC",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "CC never committed (structural: loss/sampling/capacity)",
+  "evidence": [
+   "mean predicted p(CC) inside CC GT over 17 cases = 0.085"
+  ],
+  "search": [
+   "DualHeadSegLoss",
+   "CLS_CE_WEIGHTS",
+   "EPOCHS"
+  ],
+  "next": "Change loss weighting or sampling; longer training alone is unlikely to fix it."
+ },
+ {
+  "id": "S07:ED",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "ED never committed (structural: loss/sampling/capacity)",
+  "evidence": [
+   "mean predicted p(ED) inside ED GT over 12 cases = 0.144"
+  ],
+  "search": [
+   "DualHeadSegLoss",
+   "CLS_CE_WEIGHTS",
+   "EPOCHS"
+  ],
+  "next": "Change loss weighting or sampling; longer training alone is unlikely to fix it."
+ },
+ {
+  "id": "S07:ET",
+  "bucket": "LOSS",
+  "severity": "med",
+  "title": "ET sub-threshold (train longer / calibration)",
+  "evidence": [
+   "mean predicted p(ET) inside ET GT over 30 cases = 0.299"
+  ],
+  "search": [
+   "DualHeadSegLoss",
+   "CLS_CE_WEIGHTS",
+   "EPOCHS"
+  ],
+  "next": "Train longer or recalibrate; the signal exists but loses the argmax."
+ },
+ {
+  "id": "S05:CC",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "CC small lesions mostly missed",
+  "evidence": [
+   "CC detection rate for lesions < 1000 mm3 = 0.00"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Oversample small lesions; check postprocess is not deleting them."
+ },
+ {
+  "id": "S05:ED",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "ED small lesions mostly missed",
+  "evidence": [
+   "ED detection rate for lesions < 1000 mm3 = 0.00"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Oversample small lesions; check postprocess is not deleting them."
+ },
+ {
+  "id": "S05:ET",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "ET small lesions mostly missed",
+  "evidence": [
+   "ET detection rate for lesions < 1000 mm3 = 0.40"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Oversample small lesions; check postprocess is not deleting them."
+ },
+ {
+  "id": "S03:CC",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "CC errors are mostly false-positive lesions",
+  "evidence": [
+   "CC FP=160 FN=6"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S03:ED",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "ED errors are mostly false-positive lesions",
+  "evidence": [
+   "ED FP=25 FN=3"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S03:ET",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "ET errors are mostly false-positive lesions",
+  "evidence": [
+   "ET FP=67 FN=5"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S03:NET",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "NET errors are mostly false-positive lesions",
+  "evidence": [
+   "NET FP=47 FN=1"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S03:TC",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "TC errors are mostly false-positive lesions",
+  "evidence": [
+   "TC FP=36 FN=2"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S03:WT",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "WT errors are mostly false-positive lesions",
+  "evidence": [
+   "WT FP=26 FN=2"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S04:CC",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "CC predicted in cases where it is absent",
+  "evidence": [
+   "7 cases with empty GT but predicted CC"
+  ],
+  "search": [
+   "postprocess",
+   "remove_small"
+  ],
+  "next": "Add presence filtering for this class (size or confidence threshold)."
+ },
+ {
+  "id": "S04:ED",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "ED predicted in cases where it is absent",
+  "evidence": [
+   "5 cases with empty GT but predicted ED"
+  ],
+  "search": [
+   "postprocess",
+   "remove_small"
+  ],
+  "next": "Add presence filtering for this class (size or confidence threshold)."
+ },
+ {
+  "id": "S04:ET",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "ET predicted in cases where it is absent",
+  "evidence": [
+   "8 cases with empty GT but predicted ET"
+  ],
+  "search": [
+   "postprocess",
+   "remove_small"
+  ],
+  "next": "Add presence filtering for this class (size or confidence threshold)."
+ },
+ {
+  "id": "S09",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "WT boundaries are poor relative to overlap",
+  "evidence": [
+   "WT dice 0.638 vs NSD 0.471"
+  ],
+  "search": [
+   "_wt_loss",
+   "postprocess"
+  ],
+  "next": "Inspect boundary errors in worst5 cases; consider boundary-aware loss."
+ },
+ {
+  "id": "L01",
+  "bucket": "INFRA",
+  "severity": "high",
+  "title": "Run died without a recorded failure",
+  "evidence": [
+   "status says running, last update 121.4 h ago (epoch 11/15)"
+  ],
+  "search": [
+   "_write_status"
+  ],
+  "next": "Add a heartbeat/updated_at check; treat stale 'running' as crashed."
+ }
+]

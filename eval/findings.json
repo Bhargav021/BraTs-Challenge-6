@@ -1,0 +1,518 @@
+[
+ {
+  "id": "L02",
+  "bucket": "EVAL",
+  "severity": "high",
+  "title": "Logs were produced by pre-fix metric code",
+  "evidence": [
+   "no metrics row has key 'full_val_ran' (eps-smoothed Dice, weighted CombScore era)"
+  ],
+  "search": [
+   "metric_row",
+   "combined_score"
+  ],
+  "next": "Do not compare these logged scores with the official scorecard; stamp git sha in the log."
+ },
+ {
+  "id": "L04",
+  "bucket": "EVAL",
+  "severity": "high",
+  "title": "Checkpoint floor gate passes with ~zero rare-class Dice",
+  "evidence": [
+   "floor_ok=true with c1/c3 Dice < 1e-3 at epochs [1, 2, 3, 4, 5, 6, 7, 8]"
+  ],
+  "search": [
+   "floor_ok",
+   "MIN_C1_DICE_TO_SAVE"
+  ],
+  "next": "Raise the floor (>= 0.01) and select checkpoints by the official scorecard."
+ },
+ {
+  "id": "L14",
+  "bucket": "EVAL",
+  "severity": "high",
+  "title": "Patch validation disagrees with full-volume validation",
+  "evidence": [
+   "ep5: full-volume WT 0.807 vs patch WT 0.733"
+  ],
+  "search": [
+   "validate",
+   "validate_hd95"
+  ],
+  "next": "Trust only full-volume / official scorecard numbers."
+ },
+ {
+  "id": "L06",
+  "bucket": "EVAL",
+  "severity": "med",
+  "title": "HD95 values carried forward, not recomputed",
+  "evidence": [
+   "hd95_wt identical with hd95_seconds=0 at epochs [6, 7, 8]"
+  ],
+  "search": [
+   "metric_row",
+   "last_hd95"
+  ],
+  "next": "Write null when full-volume eval did not run."
+ },
+ {
+  "id": "S06:CC",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "CC ground truth has many tiny components",
+  "evidence": [
+   "26/35 CC GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:ED",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "ED ground truth has many tiny components",
+  "evidence": [
+   "11/20 ED GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:ET",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "ET ground truth has many tiny components",
+  "evidence": [
+   "18/44 ET GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:TC",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "TC ground truth has many tiny components",
+  "evidence": [
+   "20/62 TC GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "S06:WT",
+  "bucket": "DATA",
+  "severity": "med",
+  "title": "WT ground truth has many tiny components",
+  "evidence": [
+   "19/61 WT GT components <= 50 mm3"
+  ],
+  "search": [
+   "PreprocessingScans.py"
+  ],
+  "next": "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."
+ },
+ {
+  "id": "L03:CC",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "CC never predicted in any epoch",
+  "evidence": [
+   "max c3_dice over 8 epochs = 1.08e-06"
+  ],
+  "search": [
+   "DualHeadSegLoss._cls_loss_one_scale",
+   "CLS_CE_WEIGHTS",
+   "ImprovedBraTSDataset._sample",
+   "logits_to_probs"
+  ],
+  "next": "Check S07 soft signal: never committed (loss/sampling) vs sub-threshold (train longer)."
+ },
+ {
+  "id": "L03:ED",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "ED never predicted in any epoch",
+  "evidence": [
+   "max c4_dice over 8 epochs = 1.59e-06"
+  ],
+  "search": [
+   "DualHeadSegLoss._cls_loss_one_scale",
+   "CLS_CE_WEIGHTS",
+   "ImprovedBraTSDataset._sample",
+   "logits_to_probs"
+  ],
+  "next": "Check S07 soft signal: never committed (loss/sampling) vs sub-threshold (train longer)."
+ },
+ {
+  "id": "L03:ET",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "ET never predicted in any epoch",
+  "evidence": [
+   "max c1_dice over 8 epochs = 3.11e-07"
+  ],
+  "search": [
+   "DualHeadSegLoss._cls_loss_one_scale",
+   "CLS_CE_WEIGHTS",
+   "ImprovedBraTSDataset._sample",
+   "logits_to_probs"
+  ],
+  "next": "Check S07 soft signal: never committed (loss/sampling) vs sub-threshold (train longer)."
+ },
+ {
+  "id": "S07:CC",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "CC never committed (structural: loss/sampling/capacity)",
+  "evidence": [
+   "mean predicted p(CC) inside CC GT over 17 cases = 0.057"
+  ],
+  "search": [
+   "DualHeadSegLoss",
+   "CLS_CE_WEIGHTS",
+   "EPOCHS"
+  ],
+  "next": "Change loss weighting or sampling; longer training alone is unlikely to fix it."
+ },
+ {
+  "id": "S07:ED",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "ED never committed (structural: loss/sampling/capacity)",
+  "evidence": [
+   "mean predicted p(ED) inside ED GT over 12 cases = 0.044"
+  ],
+  "search": [
+   "DualHeadSegLoss",
+   "CLS_CE_WEIGHTS",
+   "EPOCHS"
+  ],
+  "next": "Change loss weighting or sampling; longer training alone is unlikely to fix it."
+ },
+ {
+  "id": "S07:ET",
+  "bucket": "LOSS",
+  "severity": "high",
+  "title": "ET never committed (structural: loss/sampling/capacity)",
+  "evidence": [
+   "mean predicted p(ET) inside ET GT over 30 cases = 0.067"
+  ],
+  "search": [
+   "DualHeadSegLoss",
+   "CLS_CE_WEIGHTS",
+   "EPOCHS"
+  ],
+  "next": "Change loss weighting or sampling; longer training alone is unlikely to fix it."
+ },
+ {
+  "id": "S02:CC",
+  "bucket": "LOSS",
+  "severity": "med",
+  "title": "CC errors are mostly missed lesions",
+  "evidence": [
+   "CC FN=9 FP=0"
+  ],
+  "search": [
+   "CLS_CE_WEIGHTS",
+   "logits_to_probs",
+   "ImprovedBraTSDataset._sample"
+  ],
+  "next": "Increase recall: class weights, rare-class sampling, gating fix."
+ },
+ {
+  "id": "S02:ED",
+  "bucket": "LOSS",
+  "severity": "med",
+  "title": "ED errors are mostly missed lesions",
+  "evidence": [
+   "ED FN=9 FP=0"
+  ],
+  "search": [
+   "CLS_CE_WEIGHTS",
+   "logits_to_probs",
+   "ImprovedBraTSDataset._sample"
+  ],
+  "next": "Increase recall: class weights, rare-class sampling, gating fix."
+ },
+ {
+  "id": "S02:ET",
+  "bucket": "LOSS",
+  "severity": "med",
+  "title": "ET errors are mostly missed lesions",
+  "evidence": [
+   "ET FN=26 FP=0"
+  ],
+  "search": [
+   "CLS_CE_WEIGHTS",
+   "logits_to_probs",
+   "ImprovedBraTSDataset._sample"
+  ],
+  "next": "Increase recall: class weights, rare-class sampling, gating fix."
+ },
+ {
+  "id": "S07:NET",
+  "bucket": "LOSS",
+  "severity": "med",
+  "title": "NET sub-threshold (train longer / calibration)",
+  "evidence": [
+   "mean predicted p(NET) inside NET GT over 39 cases = 0.380"
+  ],
+  "search": [
+   "DualHeadSegLoss",
+   "CLS_CE_WEIGHTS",
+   "EPOCHS"
+  ],
+  "next": "Train longer or recalibrate; the signal exists but loses the argmax."
+ },
+ {
+  "id": "L12",
+  "bucket": "ARCH",
+  "severity": "med",
+  "title": "WT recall swings between epochs",
+  "evidence": [
+   "post-warmup wt_recall range 0.697-0.873"
+  ],
+  "search": [
+   "logits_to_probs",
+   "postprocess"
+  ],
+  "next": "Compare gated vs ungated predictions (S08)."
+ },
+ {
+  "id": "L16",
+  "bucket": "ARCH",
+  "severity": "low",
+  "title": "Decoder features do not separate ET from CC",
+  "evidence": [
+   "last EMBED cos(ET, CC) = 0.866 (ReLU features bias cosine high: weak signal)"
+  ],
+  "search": [
+   "cls_refine",
+   "UNet3D"
+  ],
+  "next": "Re-check after rare classes start being predicted."
+ },
+ {
+  "id": "L07",
+  "bucket": "OPTIM",
+  "severity": "med",
+  "title": "fp16 gradient overflow (gn=INF)",
+  "evidence": [
+   "2 INF skips at epochs [3, 5]"
+  ],
+  "search": [
+   "_run_optimizer_step"
+  ],
+  "next": "Try bf16 autocast; check GradScaler growth."
+ },
+ {
+  "id": "L08",
+  "bucket": "OPTIM",
+  "severity": "med",
+  "title": "Repeated gradient-spike skips",
+  "evidence": [
+   "7 non-INF GRAD-GUARD skips"
+  ],
+  "search": [
+   "INITIAL_LR",
+   "GRAD_CLIP",
+   "_run_optimizer_step"
+  ],
+  "next": "LR sweep below 1e-3; inspect spike batches."
+ },
+ {
+  "id": "L15",
+  "bucket": "OPTIM",
+  "severity": "low",
+  "title": "Validation loss rose while training loss fell",
+  "evidence": [
+   "ep5: val_loss +8.3% while seg_loss fell"
+  ],
+  "search": [
+   "WEIGHT_DECAY",
+   "IntensityAugmentation"
+  ],
+  "next": "Watch for overfitting over more epochs."
+ },
+ {
+  "id": "L13",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "Small lesions segmented far worse than large",
+  "evidence": [
+   "last SizeDice small=0.141 med=0.187 large=0.852"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Check S05 detection rate by lesion size; oversample small lesions."
+ },
+ {
+  "id": "S05:CC",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "CC small lesions mostly missed",
+  "evidence": [
+   "CC detection rate for lesions < 1000 mm3 = 0.00"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Oversample small lesions; check postprocess is not deleting them."
+ },
+ {
+  "id": "S05:ED",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "ED small lesions mostly missed",
+  "evidence": [
+   "ED detection rate for lesions < 1000 mm3 = 0.00"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Oversample small lesions; check postprocess is not deleting them."
+ },
+ {
+  "id": "S05:ET",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "ET small lesions mostly missed",
+  "evidence": [
+   "ET detection rate for lesions < 1000 mm3 = 0.00"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Oversample small lesions; check postprocess is not deleting them."
+ },
+ {
+  "id": "S05:NET",
+  "bucket": "LESION",
+  "severity": "high",
+  "title": "NET small lesions mostly missed",
+  "evidence": [
+   "NET detection rate for lesions < 1000 mm3 = 0.00"
+  ],
+  "search": [
+   "ImprovedBraTSDataset._sample",
+   "MIN_COMPONENT_VOXELS",
+   "PATCH_SIZE"
+  ],
+  "next": "Oversample small lesions; check postprocess is not deleting them."
+ },
+ {
+  "id": "S03:NET",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "NET errors are mostly false-positive lesions",
+  "evidence": [
+   "NET FP=159 FN=5"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S03:TC",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "TC errors are mostly false-positive lesions",
+  "evidence": [
+   "TC FP=158 FN=4"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "S03:WT",
+  "bucket": "LESION",
+  "severity": "med",
+  "title": "WT errors are mostly false-positive lesions",
+  "evidence": [
+   "WT FP=158 FN=4"
+  ],
+  "search": [
+   "postprocess",
+   "MIN_COMPONENT_VOXELS"
+  ],
+  "next": "Sweep per-class minimum component size on val."
+ },
+ {
+  "id": "L01",
+  "bucket": "INFRA",
+  "severity": "high",
+  "title": "Run died without a recorded failure",
+  "evidence": [
+   "log reaches ep9 batch 1 but last metrics row is ep8",
+   "status says running, last update 86.3 h ago (epoch 8/15)"
+  ],
+  "search": [
+   "_write_status"
+  ],
+  "next": "Add a heartbeat/updated_at check; treat stale 'running' as crashed."
+ },
+ {
+  "id": "L09",
+  "bucket": "INFRA",
+  "severity": "med",
+  "title": "Resume checkpoint grows every epoch",
+  "evidence": [
+   "ckpt 3285 -> 17026 MB"
+  ],
+  "search": [
+   "save_checkpoint",
+   "hnm_state"
+  ],
+  "next": "Keep only model/optimizer/scheduler state in the resume file."
+ },
+ {
+  "id": "L10",
+  "bucket": "INFRA",
+  "severity": "med",
+  "title": "Large non-train/val time per epoch",
+  "evidence": [
+   "ep8: 668s of 1500s outside train/val (45%)"
+  ],
+  "search": [
+   "save_checkpoint",
+   "_atomic_copy_file"
+  ],
+  "next": "Shrink checkpoint; copy to Drive less often."
+ },
+ {
+  "id": "L11",
+  "bucket": "INFRA",
+  "severity": "low",
+  "title": "Aux losses logged but always zero",
+  "evidence": [
+   "all Aux values 0 while AuxScale > 0"
+  ],
+  "search": [
+   "train_epoch"
+  ],
+  "next": "Remove dead aux logging so it stops masking real signals."
+ }
+]
