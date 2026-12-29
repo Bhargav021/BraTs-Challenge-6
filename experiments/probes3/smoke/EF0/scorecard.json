@@ -1,0 +1,782 @@
+{
+ "meta": {
+  "ckpt": "/kaggle/working/EF0/snapshots/ep006.pt",
+  "ckpt_epoch": 6,
+  "ckpt_combined_score": 0.0,
+  "ckpt_score_def": "d018_strict_f1ckpt_gdice_gnsd+pp_d019",
+  "postprocess": {
+   "recipe": "b0",
+   "wt_min": 200,
+   "comp_min": {
+    "2": 100,
+    "1": 100,
+    "3": 50,
+    "4": 400
+   },
+   "vol_min": {
+    "1": 0,
+    "3": 0,
+    "4": 0
+   }
+  },
+  "input_spec": {
+   "cache": "v2",
+   "in_ch": 4,
+   "grad_idx": [],
+   "clahe_mods": []
+  },
+  "git_sha": null,
+  "script_sha256": "1c074e13bfb533098c54b7308c834da7bab40d3d92db6f8eee284d6bdafa67af",
+  "recipe": "b0",
+  "gate": "none",
+  "tta": false,
+  "ablation": null,
+  "device": "cuda",
+  "split": "val",
+  "n_total": 2,
+  "n_ok": 2,
+  "unlabeled": [],
+  "failed": [],
+  "sec_per_case": 10.646850284999914,
+  "n_failed": 0,
+  "pred_key": "pred_post",
+  "rules": "strict",
+  "n_scored": 2,
+  "n_spacing_default": 0,
+  "incomplete": false
+ },
+ "conventions": {
+  "source": "BraTS 2026 PED evaluator BraTS_evaluation 0.0.8 configs/config_ped.yaml (Panoptica)",
+  "regions": "config_ped.yaml label groups: et [1], netc [2], cc [3], ed [4], tc [1,2,3], wt [1,2,3,4]",
+  "instances": "plain 26-connected components of GT and prediction; no grouping, no size cutoff",
+  "matching": "one-to-one, maximum total Dice over overlapping pairs (Dice > 1e-6), linear_sum_assignment",
+  "f1": "TP / (TP + FP/2 + FN/2)",
+  "f1_ckpt": "F1 with GT instances <= 10 voxels as ignore regions (D-018): a missed GT speck is no FN, a found one and its matched prediction are neither TP nor FP; every unmatched prediction is an FP. Matching is Panoptica's, unchanged (GT specks take part); the ignore is applied after it",
+  "global": "whole-region Dice/NSD/HD95; NSD at 0.5 voxel and HD95 in voxels (Panoptica passes no spacing); one side empty or no overlap: 0 / 0 / 373",
+  "both_empty": "not scored (Panoptica NaN): skipped by every mean; counted as presence TN",
+  "matched_instances": "inst_* = mean Dice/NSD(1 mm)/HD95(pooled) over matched pairs; None when nothing matched",
+  "speck": "instance <= 10 voxels, counted separately (n_fp_speck, n_fn_speck)",
+  "checkpoint_score": "mean over regions of mean(f1_ckpt, global_dice, global_nsd); our weighting, HD95 not scored"
+ },
+ "summary": {
+  "checkpoint_score": 0.0,
+  "rare_score": 0.0,
+  "f1": 0.0,
+  "f1_ckpt": 0.0,
+  "global_dice": 0.0,
+  "global_nsd": 0.0
+ },
+ "regions": {
+  "ET": {
+   "f1_mean": 0.0,
+   "f1_ckpt_mean": 0.0,
+   "global_dice_mean": 0.0,
+   "global_nsd_mean": 0.0,
+   "global_hd95_mean": 373.0,
+   "global_dice_median": 0.0,
+   "inst_dice_mean": null,
+   "n_cases": 2,
+   "n_scored": 1,
+   "n_tp": 0,
+   "n_fn": 1,
+   "n_fp": 0,
+   "n_fp_speck": 0,
+   "n_fn_speck": 0,
+   "n_gt_lesions": 1,
+   "presence": {
+    "tp": 0,
+    "fp": 0,
+    "fn": 1,
+    "tn": 1
+   },
+   "fp_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 0
+   },
+   "fp_under": {},
+   "fp_in_tumour": 0,
+   "fp_touching_gt": 0,
+   "fn_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 1
+   },
+   "fn_pred_under": {
+    "BG": 1
+   },
+   "n_fragmented": 0,
+   "n_extra_pieces": 0,
+   "worst5": [
+    "BraTS-PED-00002-000"
+   ]
+  },
+  "NET": {
+   "f1_mean": 0.0,
+   "f1_ckpt_mean": 0.0,
+   "global_dice_mean": 0.0,
+   "global_nsd_mean": 0.0,
+   "global_hd95_mean": 373.0,
+   "global_dice_median": 0.0,
+   "inst_dice_mean": null,
+   "n_cases": 2,
+   "n_scored": 2,
+   "n_tp": 0,
+   "n_fn": 3,
+   "n_fp": 0,
+   "n_fp_speck": 0,
+   "n_fn_speck": 1,
+   "n_gt_lesions": 3,
+   "presence": {
+    "tp": 0,
+    "fp": 0,
+    "fn": 2,
+    "tn": 0
+   },
+   "fp_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 0
+   },
+   "fp_under": {},
+   "fp_in_tumour": 0,
+   "fp_touching_gt": 0,
+   "fn_size": {
+    "speck_le10": 1,
+    "small_11_50": 0,
+    "island_gt50": 2
+   },
+   "fn_pred_under": {
+    "BG": 3
+   },
+   "n_fragmented": 0,
+   "n_extra_pieces": 0,
+   "worst5": [
+    "BraTS-PED-00002-000",
+    "BraTS-PED-00006-000"
+   ]
+  },
+  "CC": {
+   "f1_mean": null,
+   "f1_ckpt_mean": null,
+   "global_dice_mean": null,
+   "global_nsd_mean": null,
+   "global_hd95_mean": null,
+   "global_dice_median": null,
+   "inst_dice_mean": null,
+   "n_cases": 2,
+   "n_scored": 0,
+   "n_tp": 0,
+   "n_fn": 0,
+   "n_fp": 0,
+   "n_fp_speck": 0,
+   "n_fn_speck": 0,
+   "n_gt_lesions": 0,
+   "presence": {
+    "tp": 0,
+    "fp": 0,
+    "fn": 0,
+    "tn": 2
+   },
+   "fp_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 0
+   },
+   "fp_under": {},
+   "fp_in_tumour": 0,
+   "fp_touching_gt": 0,
+   "fn_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 0
+   },
+   "fn_pred_under": {},
+   "n_fragmented": 0,
+   "n_extra_pieces": 0,
+   "worst5": []
+  },
+  "ED": {
+   "f1_mean": 0.0,
+   "f1_ckpt_mean": 0.0,
+   "global_dice_mean": 0.0,
+   "global_nsd_mean": 0.0,
+   "global_hd95_mean": 373.0,
+   "global_dice_median": 0.0,
+   "inst_dice_mean": null,
+   "n_cases": 2,
+   "n_scored": 1,
+   "n_tp": 0,
+   "n_fn": 2,
+   "n_fp": 0,
+   "n_fp_speck": 0,
+   "n_fn_speck": 1,
+   "n_gt_lesions": 2,
+   "presence": {
+    "tp": 0,
+    "fp": 0,
+    "fn": 1,
+    "tn": 1
+   },
+   "fp_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 0
+   },
+   "fp_under": {},
+   "fp_in_tumour": 0,
+   "fp_touching_gt": 0,
+   "fn_size": {
+    "speck_le10": 1,
+    "small_11_50": 1,
+    "island_gt50": 0
+   },
+   "fn_pred_under": {
+    "BG": 2
+   },
+   "n_fragmented": 0,
+   "n_extra_pieces": 0,
+   "worst5": [
+    "BraTS-PED-00002-000"
+   ]
+  },
+  "TC": {
+   "f1_mean": 0.0,
+   "f1_ckpt_mean": 0.0,
+   "global_dice_mean": 0.0,
+   "global_nsd_mean": 0.0,
+   "global_hd95_mean": 373.0,
+   "global_dice_median": 0.0,
+   "inst_dice_mean": null,
+   "n_cases": 2,
+   "n_scored": 2,
+   "n_tp": 0,
+   "n_fn": 3,
+   "n_fp": 0,
+   "n_fp_speck": 0,
+   "n_fn_speck": 1,
+   "n_gt_lesions": 3,
+   "presence": {
+    "tp": 0,
+    "fp": 0,
+    "fn": 2,
+    "tn": 0
+   },
+   "fp_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 0
+   },
+   "fp_under": {},
+   "fp_in_tumour": 0,
+   "fp_touching_gt": 0,
+   "fn_size": {
+    "speck_le10": 1,
+    "small_11_50": 0,
+    "island_gt50": 2
+   },
+   "fn_pred_under": {
+    "BG": 3
+   },
+   "n_fragmented": 0,
+   "n_extra_pieces": 0,
+   "worst5": [
+    "BraTS-PED-00002-000",
+    "BraTS-PED-00006-000"
+   ]
+  },
+  "WT": {
+   "f1_mean": 0.0,
+   "f1_ckpt_mean": 0.0,
+   "global_dice_mean": 0.0,
+   "global_nsd_mean": 0.0,
+   "global_hd95_mean": 373.0,
+   "global_dice_median": 0.0,
+   "inst_dice_mean": null,
+   "n_cases": 2,
+   "n_scored": 2,
+   "n_tp": 0,
+   "n_fn": 3,
+   "n_fp": 0,
+   "n_fp_speck": 0,
+   "n_fn_speck": 1,
+   "n_gt_lesions": 3,
+   "presence": {
+    "tp": 0,
+    "fp": 0,
+    "fn": 2,
+    "tn": 0
+   },
+   "fp_size": {
+    "speck_le10": 0,
+    "small_11_50": 0,
+    "island_gt50": 0
+   },
+   "fp_under": {},
+   "fp_in_tumour": 0,
+   "fp_touching_gt": 0,
+   "fn_size": {
+    "speck_le10": 1,
+    "small_11_50": 0,
+    "island_gt50": 2
+   },
+   "fn_pred_under": {
+    "BG": 3
+   },
+   "n_fragmented": 0,
+   "n_extra_pieces": 0,
+   "worst5": [
+    "BraTS-PED-00002-000",
+    "BraTS-PED-00006-000"
+   ]
+  }
+ },
+ "cases": {
+  "BraTS-PED-00002-000": {
+   "ET": {
+    "n_gt": 1,
+    "n_tp": 0,
+    "n_fn": 1,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 3316.0,
+      "vox": 3316,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 3316,
+      "vol_mm3": 3316.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "NET": {
+    "n_gt": 2,
+    "n_tp": 0,
+    "n_fn": 2,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 1,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 14163.0,
+      "vox": 14163,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     },
+     {
+      "vol_mm3": 1.0,
+      "vox": 1,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 14163,
+      "vol_mm3": 14163.0,
+      "pred_under": "BG"
+     },
+     {
+      "vox": 1,
+      "vol_mm3": 1.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "CC": {
+    "n_gt": 0,
+    "n_tp": 0,
+    "n_fn": 0,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": null,
+    "f1_ckpt": null,
+    "global_dice": null,
+    "global_nsd": null,
+    "global_hd95": null,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": false,
+    "pred_any": false,
+    "lesions": [],
+    "fp": [],
+    "fn": []
+   },
+   "ED": {
+    "n_gt": 2,
+    "n_tp": 0,
+    "n_fn": 2,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 1,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 4.0,
+      "vox": 4,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     },
+     {
+      "vol_mm3": 13.0,
+      "vox": 13,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 4,
+      "vol_mm3": 4.0,
+      "pred_under": "BG"
+     },
+     {
+      "vox": 13,
+      "vol_mm3": 13.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "TC": {
+    "n_gt": 2,
+    "n_tp": 0,
+    "n_fn": 2,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 1,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 17479.0,
+      "vox": 17479,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     },
+     {
+      "vol_mm3": 1.0,
+      "vox": 1,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 17479,
+      "vol_mm3": 17479.0,
+      "pred_under": "BG"
+     },
+     {
+      "vox": 1,
+      "vol_mm3": 1.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "WT": {
+    "n_gt": 2,
+    "n_tp": 0,
+    "n_fn": 2,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 1,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 17496.0,
+      "vox": 17496,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     },
+     {
+      "vol_mm3": 1.0,
+      "vox": 1,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 17496,
+      "vol_mm3": 17496.0,
+      "pred_under": "BG"
+     },
+     {
+      "vox": 1,
+      "vol_mm3": 1.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "soft": {
+    "mean_in_gt": {
+     "ET": 0.10066790878772736,
+     "NET": 0.12386631965637207,
+     "CC": null,
+     "ED": 0.059763383120298386
+    },
+    "max": {
+     "ET": 0.1183854192495346,
+     "NET": 0.15501722693443298,
+     "CC": 0.12641529738903046,
+     "ED": 0.12144351750612259
+    }
+   },
+   "spacing_default": false
+  },
+  "BraTS-PED-00006-000": {
+   "ET": {
+    "n_gt": 0,
+    "n_tp": 0,
+    "n_fn": 0,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": null,
+    "f1_ckpt": null,
+    "global_dice": null,
+    "global_nsd": null,
+    "global_hd95": null,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": false,
+    "pred_any": false,
+    "lesions": [],
+    "fp": [],
+    "fn": []
+   },
+   "NET": {
+    "n_gt": 1,
+    "n_tp": 0,
+    "n_fn": 1,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 4951.0,
+      "vox": 4951,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 4951,
+      "vol_mm3": 4951.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "CC": {
+    "n_gt": 0,
+    "n_tp": 0,
+    "n_fn": 0,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": null,
+    "f1_ckpt": null,
+    "global_dice": null,
+    "global_nsd": null,
+    "global_hd95": null,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": false,
+    "pred_any": false,
+    "lesions": [],
+    "fp": [],
+    "fn": []
+   },
+   "ED": {
+    "n_gt": 0,
+    "n_tp": 0,
+    "n_fn": 0,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": null,
+    "f1_ckpt": null,
+    "global_dice": null,
+    "global_nsd": null,
+    "global_hd95": null,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": false,
+    "pred_any": false,
+    "lesions": [],
+    "fp": [],
+    "fn": []
+   },
+   "TC": {
+    "n_gt": 1,
+    "n_tp": 0,
+    "n_fn": 1,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 4951.0,
+      "vox": 4951,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 4951,
+      "vol_mm3": 4951.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "WT": {
+    "n_gt": 1,
+    "n_tp": 0,
+    "n_fn": 1,
+    "n_fp": 0,
+    "n_fp_speck": 0,
+    "n_fn_speck": 0,
+    "f1": 0.0,
+    "f1_ckpt": 0.0,
+    "global_dice": 0.0,
+    "global_nsd": 0.0,
+    "global_hd95": 373.0,
+    "inst_dice": null,
+    "inst_nsd": null,
+    "inst_hd95": null,
+    "gt_any": true,
+    "pred_any": false,
+    "lesions": [
+     {
+      "vol_mm3": 4951.0,
+      "vox": 4951,
+      "n_overlap": 0,
+      "detected": false,
+      "dice": 0.0
+     }
+    ],
+    "fp": [],
+    "fn": [
+     {
+      "vox": 4951,
+      "vol_mm3": 4951.0,
+      "pred_under": "BG"
+     }
+    ]
+   },
+   "soft": {
+    "mean_in_gt": {
+     "ET": null,
+     "NET": 0.09849158674478531,
+     "CC": null,
+     "ED": null
+    },
+    "max": {
+     "ET": 0.12244013696908951,
+     "NET": 0.1574040651321411,
+     "CC": 0.13201145827770233,
+     "ED": 0.11956740915775299
+    }
+   },
+   "spacing_default": false
+  }
+ }
+}

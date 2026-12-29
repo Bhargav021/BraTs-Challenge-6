@@ -289,7 +289,8 @@ def test_run_training_v2_one_epoch_all_readers(brats_mod, v2_cache, monkeypatch,
         monkeypatch.setattr(brats_mod, k, v)
     f = lambda ids: [str(v2_cache["base"] / f"{i}.pt") for i in ids]
     brats_mod.run_training(f(v2_cache["train_ids"]), f(v2_cache["val_ids"]))
-    out = capsys.readouterr().out
+    cap = capsys.readouterr()
+    out = cap.out + cap.err                                   # the error markers go to stderr (visible from every rank)
     for tok in ("[load err]", "[getitem err]", "[ProbMap]", "[VIZ] Case", "[VIZ] Curve", "[FULL-VAL] BraTS-PED"):
         assert tok not in out
     assert "[FULL-VAL] n=2" in out
@@ -320,7 +321,7 @@ def test_snapshots_every_n(brats_mod, tmp_path, monkeypatch, every, want):
     assert sorted(p.name for p in d.glob("*.pt")) == want
     for p in d.glob("*.pt"):
         s = torch.load(p, weights_only=False)
-        assert set(s) == {"model", "epoch", "combined_score", "floor_ok", "flags"}
+        assert set(s) == {"model", "epoch", "combined_score", "score_def", "floor_ok", "flags"}
         assert s["flags"]["input"] == brats_mod.input_spec()
 
 

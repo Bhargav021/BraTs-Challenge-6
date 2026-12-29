@@ -1,0 +1,68 @@
+
+====================================================================================================
+  SESSION START 2026-12-24T03:13:23Z  pid=187  (lines above this marker are from earlier sessions of this run)
+====================================================================================================
+  [ALIGN-CHECK b0] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | 0-bg norm | no-hole postprocess | 6-region F1/global Dice/NSD | combined_score
+  [EXCLUDE] configured=['BraTS-PED-00024-000.pt', 'BraTS-PED-00098-000.pt'] matched=0 []
+  [SPLITS] Loaded locked split configs/probes/splits_g5.json (train=8, val=2)
+  Train=8  Val=2  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)
+  [ENCODING v2] BraTS-PED-00009-000.pt: image=(4, 156, 185, 155) torch.float16 clahe=[] | label=(156, 185, 155) torch.uint8 range=[0,4]
+  [ENCODING v2] BraTS-PED-00032-000.pt: image=(4, 150, 195, 155) torch.float16 clahe=[] | label=(150, 195, 155) torch.uint8 range=[0,4]
+  [ENCODING v2] BraTS-PED-00091-000.pt: image=(4, 165, 213, 155) torch.float16 clahe=[] | label=(165, 213, 155) torch.uint8 range=[0,4]
+  [ENCODING v2] BraTS-PED-00008-000.pt: image=(4, 153, 194, 155) torch.float16 clahe=[] | label=(153, 194, 155) torch.uint8 range=[0,4]
+
+  Flags: sigmoid=True  et_branch=False  consistency=False  curriculum=False
+  Hyperparams: LR=0.01  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False
+  [CacheRAM] capped 100.0→19.3 GB (70% of 27.6 GB free)
+  [Train Dataset]
+Dataset: 8 scans, 80 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  [Val Dataset]
+Dataset: 2 scans, 2 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  DataLoader[train] workers=1 threads/worker=1 persistent=True prefetch=2 sampler=shard ✓
+  DataLoader[val] workers=0 (main process)
+
+  Train=40 batches  Val=2 batches
+  Params: 31.20M
+  Recipe=b0  model=PlainUNet  opt=SGD  loss=NnUNetLoss  LR=0.01 (poly 0.9)  GRAD_CLIP=12.0  WT_LOSS_W=0.0  gate=False
+
+  Start ep=1→1  │  cache=v2  │  CombScore = evaluate.checkpoint_score: mean over 6 regions of mean(F1, global Dice, global NSD), both-empty not scored (d018_strict_f1ckpt_gdice_gnsd+pp_d019)
+  BATCH_SIZE=1  ACCUM_STEPS=1  ranks=2  (effective batch=2)  │  full-val every 0 ep (best ckpt = best full-val CombScore)
+  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement
+  Floor (informational): WT_recall≥0.6  AND  c1..c4 Dice>0.0 when present  │  ET_LABEL=1  NET_LABEL=2  CC_LABEL=3  ED_LABEL=4  TC_LABELS=(1, 2, 3)
+  CE class weights: none (nnU-Net)  │  WT_W=0.0  CLS_W=1.0
+[train] ep=1/1 batch=1/40 bs=1 loss=3.0965 gn=2.31 ema=2.31 lr=1.00e-02 elapsed=9.5s data_wait=2.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/0.8/2.7GB
+[train] ep=1/1 batch=20/40 bs=1 loss=1.0488 gn=0.67 ema=1.82 lr=1.00e-02 elapsed=17.3s data_wait=2.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.8/2.7GB
+[train] ep=1/1 batch=40/40 bs=1 loss=0.8493 gn=0.53 ema=1.30 lr=1.00e-02 elapsed=25.5s data_wait=2.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.8/2.7GB
+[ACT] ep=1 act_max=43.2 headroom=1515.6x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   1  │  SegLoss=1.4294  │  LR(next)=0.0000000  │  GradNorm(mean)=1.003  GN_EMA=1.303  │  updates=40  skips(oom/nonfinite/grad)=0/0/0  data_wait=2s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=40  mean=14151  med=13729  p10=5971  below_floor=0%
+  [ET audit] N=40  mean=26583  med=12930
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.1837  Recall=0.1350  Prec=0.3022   
+    TC    Dice=0.1837  Recall=0.1350  Prec=0.3022
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0004  ECE=0.0052   
+    c2/NET   Dice=0.2117  Rec=0.1339  Prec=0.5944
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0042  ECE=0.0099
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0027
+    c4-Confidence H=0.0538  unc_frac=0.000
+    FP/case=58.00  LesionRec=0.350  NSD=0.018
+    SizeDice small=0.000  med=-1.000  large=0.200
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.1825  Recall=0.1335  Prec=0.3025   
+    TC    Dice=0.1825  Rec=0.1335  Prec=0.3025
+    c1/ET=0.0000  c2/NET=0.2102  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.1213  Floor=✗  FP/case=5.50  LesionRec=0.350  NSD=0.018
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=1] train hits=38 misses=4 evictions=0 entries=4 size=0.192GB | val hits=1 misses=2 evictions=0
+  New best WT prec: 0.3025
+  ✓ Best Score=0.1213  WT_rec=0.1335  c1=0.0000  c3/ET=0.0000
+  Floor not met (WT_rec=0.134 c1=0.000 c2=0.210 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=1/1 elapsed=35.0s (train=26s val=9s full_val=0s data_wait=2s) seg_loss=1.4294 val_loss=1.0751 val_dice=0.0959 wt=0.1825 c1=0.0000 c2=0.2102 c3=0.0000 c4=0.0000 score=0.1213 score_src=patch best=0.1213(patch) since_best=0ep lr=0.000000 updates=40 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.8/2.7GB
+  [ckpt-local] ep=1  249.7 MB
+
+  ══ COMPLETE ══  Best=0.1213  WT=0.1825  TC=0.1825

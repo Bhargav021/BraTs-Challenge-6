@@ -20,7 +20,7 @@ def _block(cin, cout, stride=1):
 
 
 class PlainUNet(nn.Module):
-    def __init__(self, in_ch, f=32, patch=(128, 128, 128), grad_idx=(), nc=5):
+    def __init__(self, in_ch, f=32, patch=(128, 128, 128), grad_idx=(), nc=5, presence=False):
         super().__init__()
         self.grad_idx = tuple(grad_idx)   # data-channel indices whose grad_mag the stem appends (ADR-001)
         n = int(math.log2(min(patch) // 4)) + 1
@@ -33,6 +33,7 @@ class PlainUNet(nn.Module):
                                  for i in reversed(range(n - 1)))
         self.seg = nn.ModuleList(nn.Conv3d(feats[i], nc, 1) for i in reversed(range(n - 2)))
         self.wt_head = nn.Conv3d(f, 1, 1)
+        self.pres = nn.Linear(feats[-1], 3) if presence else None   # P probe: ET, CC, ED present in the patch
         for m in self.modules():
             if isinstance(m, (nn.Conv3d, nn.ConvTranspose3d)):
                 nn.init.kaiming_normal_(m.weight, a=1e-2)
@@ -42,14 +43,23 @@ class PlainUNet(nn.Module):
     def d1(self):   # last decoder stage, the UNet3D name the embedding audit hooks
         return self.dec[-1]
 
-    def forward(self, x, lbl=None):
+    def encode(self, x):
         if self.grad_idx:
             x = torch.cat([x, grad_mag(x[:, list(self.grad_idx)])], 1)
         skips = []
         for e in self.enc:
             x = e(x)
             skips.append(x)
+        return skips
+
+    def presence(self, x):
+        """ET, CC, ED presence logits of a patch."""
+        return self.pres(self.encode(x)[-1].mean((2, 3, 4)))
+
+    def forward(self, x, lbl=None):
+        skips = self.encode(x)
         x = skips.pop()
+        aux = {} if self.pres is None or not self.training else {"presence": self.pres(x.mean((2, 3, 4)))}
         cls, last = [], len(self.dec) - 1
         for j, (up, dec) in enumerate(zip(self.up, self.dec)):
             x = dec(torch.cat([up(x), skips.pop()], 1))
@@ -57,5 +67,5 @@ class PlainUNet(nn.Module):
                 cls.append(self.seg[j - 1](x))
         wt = self.wt_head(x)
         if self.training:
-            return (wt, cls[::-1]), {}   # full resolution first, as UNet3D
+            return (wt, cls[::-1]), aux   # full resolution first, as UNet3D
         return wt, cls[-1]

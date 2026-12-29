@@ -268,3 +268,10 @@ def test_b0_checkpoint_builds_plain_unet_and_never_gates(tmp_path, small_model, 
     assert infer.main(args) == 0                              # strict load: the b0 recipe built a PlainUNet
     meta = json.loads((tmp_path / "out" / "meta.json").read_text())
     assert (meta["recipe"], meta["gate"]) == ("b0", "none")  # untrained WT head never gates a b0 model
+
+
+def test_save_probs_stores_float16_softmax(tmp_path, small_model):
+    assert infer.main(_make(tmp_path) + ["--save-probs"]) == 0
+    a = np.load(tmp_path / "out" / "A.npz")
+    assert a["probs"].dtype == np.float16 and a["probs"].shape == (5, *SHAPE)
+    assert np.array_equal(a["probs"].astype(np.float32).argmax(0), a["pred_raw"])

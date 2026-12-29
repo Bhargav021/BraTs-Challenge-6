@@ -546,7 +546,8 @@ def test_early_stopping_triggers_when_patience_reached(brats_mod, tmp_path, monk
 
     def _flat_validate(*_args, **_kwargs):
         flat_cd = {"WT": 0.1, "WT_recall": 0.0, "WT_precision": 0.1, "TC": 0.1, "c1": 0.0, "c2": 0.0, "c3": 0.0, "c4": 0.0}
-        flat_lm = {"fp_components": 0.0, "lesion_recall": 0.0, "wt_nsd": 0.0}
+        flat_lm = {"fp_components": 0.0, "lesion_recall": 0.0, "wt_nsd": 0.0,
+                   **{f"{r}_{k}": 0.1 for r in ("TC", "WT") for k in ("f1ck", "gdice", "gnsd")}}  # flat strict score 0.1
         return (
             {"loss": 1.0, "dice": 0.1, "class_dice": dict(flat_cd), "lesion": dict(flat_lm)},
             {"loss": 1.0, "dice": 0.1, "class_dice": dict(flat_cd), "lesion": dict(flat_lm)},
@@ -985,27 +986,34 @@ def test_remove_small_conn3_inclusive_and_postprocess_holes(brats_mod, monkeypat
     assert fps[0].get("c3") == 8
 
 
-def test_compute_nsd_spacing_empty_and_ece_endpoint(brats_mod):
-    empty = brats_mod.np.zeros((8, 8, 8), dtype=bool)
-    assert brats_mod.compute_nsd(empty, empty) == 1.0
-
-    box = brats_mod.np.zeros((8, 8, 8), dtype=bool)
-    box[2:5, 2:5, 2:5] = True
-    assert brats_mod.compute_nsd(box, empty) == 0.0
-    assert brats_mod.compute_nsd(empty, box) == 0.0
-
-    # 1-voxel shift along axis 0: 1.0mm <= tol=1.0 under isotropic (1,1,1), 2.0mm > tol=1.0 under (2,1,1)
-    shifted = brats_mod.np.zeros((8, 8, 8), dtype=bool)
-    shifted[3:6, 2:5, 2:5] = True
-    nsd_iso = brats_mod.compute_nsd(shifted, box, tol=1.0, spacing=(1.0, 1.0, 1.0))
-    nsd_aniso = brats_mod.compute_nsd(shifted, box, tol=1.0, spacing=(2.0, 1.0, 1.0))
-    assert nsd_iso == pytest.approx(1.0, abs=1e-6)
-    assert nsd_aniso < 1.0
-
+def test_ece_endpoint(brats_mod):
     # ece_fn includes prob == 1.0 in last bin
     p = brats_mod.np.array([1.0], dtype=brats_mod.np.float32)
     l = brats_mod.np.array([0.0], dtype=brats_mod.np.float32)
     assert brats_mod.ece_fn(p, l, nb=10) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_trainer_lesion_metric_is_the_official_scorer(brats_mod):
+    """In-training F1 and global Dice/NSD/HD95 come from src/metrics/evaluate.py strict rules (D-016, BraTS 2026 PED);
+    both-empty is not scored (one definition for training and evaluation)."""
+    from src.metrics.evaluate import instance_scores
+    np = brats_mod.np
+    z = lambda: np.zeros((40, 40, 40), bool)  # noqa: E731
+    gt, pred = z(), z()
+    gt[5:10, 5:10, 5:10] = True
+    gt[5:10, 5:10, 12:17] = True   # 2-voxel gap: a second lesion under strict rules
+    gt[30:33, 30:33, 30:33] = True  # 27-voxel fragment: kept and missed
+    pred[5:10, 5:10, 5:17] = True
+    pred[20:26, 20:26, 20:26] = True  # FP lesion
+    for g, p in ((gt, pred), (gt, z()), (z(), pred)):
+        ev, ref = brats_mod._eval_region_lesion_wise(p, g), instance_scores(g, p)
+        for k, rk in (("f1", "f1"), ("f1ck", "f1_ckpt"), ("gdice", "global_dice"), ("gnsd", "global_nsd"), ("ghd95", "global_hd95")):
+            assert ev[k] == pytest.approx(ref[rk])
+        assert ev["fp_components"] == ref["n_fp"]
+    # both empty: not scored (-1.0, skipped in means), as Panoptica's NaN
+    assert all(brats_mod._eval_region_lesion_wise(z(), z())[k] == -1.0 for k in ("f1", "f1ck", "gdice", "gnsd", "ghd95"))
+    # a missed region is scored, never skipped: global HD95 373
+    assert brats_mod._eval_region_lesion_wise(z(), gt)["ghd95"] == pytest.approx(373.0)
 
 
 def test_calculate_metrics_6_regions_lesion_wise_per_case(brats_mod):
@@ -1014,8 +1022,8 @@ def test_calculate_metrics_6_regions_lesion_wise_per_case(brats_mod):
     probs = torch.zeros((B, 5, D, H, W), dtype=torch.float32)
     probs[:, 0] = 0.9
 
-    # Case 0: ET GT = 8 voxels (2x2x2), pred ET = 16 voxels (4x2x2 overlapping GT -> full matched pred = 16)
-    # Lesion Dice for ET in case 0 = 2*8 / (16 + 8) = 2/3 (NOT 1.0!)
+    # Case 0: ET GT = 8 voxels (2x2x2), pred ET = 16 voxels covering it. Strict rules keep the 8-voxel lesion:
+    # ET lesion Dice = 2*8/(8+16) = 2/3
     target[0, 2:4, 2:4, 2:4] = 1
     target[0, 6:8, 6:8, 6:8] = 2  # NET
     target[0, 10:12, 2:4, 2:4] = 3  # CC
@@ -1031,11 +1039,11 @@ def test_calculate_metrics_6_regions_lesion_wise_per_case(brats_mod):
     fg0 = (probs[0, 1:].max(dim=0).values > 0.5)
     probs[0, 0, ~fg0] = 0.95
 
-    # Case 1: Empty ET GT with an ET FP (empty-GT FP -> ET_lesion_dice=0.0); CC absent in both (-1.0)
+    # Case 1: Empty ET GT with an ET FP (empty-GT FP -> ET_gdice 0.0); CC absent in both (not scored, -1.0)
     target[1, 10:12, 10:12, 10:12] = 4  # ED only
     probs[1, 0] = 0.95
-    probs[1, 0, 2:4, 2:4, 2:4] = 0.05
-    probs[1, 1, 2:4, 2:4, 2:4] = 0.95  # ET FP
+    probs[1, 0, 2:5, 2:4, 2:4] = 0.05
+    probs[1, 1, 2:5, 2:4, 2:4] = 0.95  # ET FP, 12 voxels
     probs[1, 0, 10:12, 10:12, 10:12] = 0.05
     probs[1, 4, 10:12, 10:12, 10:12] = 0.95  # ED TP
 
@@ -1045,20 +1053,20 @@ def test_calculate_metrics_6_regions_lesion_wise_per_case(brats_mod):
     assert len(per_case) == 2
     for reg in ("WT", "TC", "ET", "NET", "CC", "ED"):
         assert reg in cd
-        assert f"{reg}_lesion_dice" in lm
-        assert f"{reg}_lesion_nsd" in lm
+        assert all(f"{reg}_{k}" in lm for k in ("f1", "f1ck", "gdice", "gnsd", "ghd95"))
         assert f"{reg}_lesion_recall" in lm
         assert f"{reg}_fp_components" in lm
 
-    # Case 0 ET lesion_dice = 2/3, Case 1 ET lesion_dice = 0.0 -> mean = 1/3
-    assert per_case[0]["lesion"]["ET_lesion_dice"] == pytest.approx(2.0 / 3.0, abs=1e-5)
-    assert per_case[1]["lesion"]["ET_lesion_dice"] == pytest.approx(0.0, abs=1e-6)
+    # Case 0 ET global Dice = 2*8/(8+16) = 2/3, Case 1 ET = 0.0 (FP on absent ET) -> mean = 1/3
+    assert per_case[0]["lesion"]["ET_gdice"] == pytest.approx(2 / 3, abs=1e-6)
+    assert per_case[0]["lesion"]["ET_f1"] == pytest.approx(1.0)
+    assert per_case[1]["lesion"]["ET_gdice"] == pytest.approx(0.0, abs=1e-6)
     assert per_case[1]["lesion"]["ET_fp_components"] == 1
-    assert lm["ET_lesion_dice"] == pytest.approx(1.0 / 3.0, abs=1e-5)
+    assert lm["ET_gdice"] == pytest.approx(1 / 3, abs=1e-6)
 
-    # CC absent in Case 1 (-1.0) -> ignored in batch mean, so CC equals Case 0's 1.0
-    assert per_case[1]["lesion"]["CC_lesion_dice"] == -1.0
-    assert lm["CC_lesion_dice"] == pytest.approx(1.0, abs=1e-6)
+    # CC absent in Case 1: both-empty scores 1.0 (official), so the batch mean is 1.0
+    assert per_case[1]["lesion"]["CC_gdice"] == -1.0
+    assert lm["CC_gdice"] == pytest.approx(1.0, abs=1e-6)  # case 0 only
 
     # No +1e-5 smoothing: exact 0.0 on empty-GT FP
     assert per_case[1]["class_dice"]["ET"] == 0.0
@@ -1071,20 +1079,63 @@ def test_calculate_metrics_6_regions_lesion_wise_per_case(brats_mod):
     assert abs(lm["et_brier"] - lm["c3_brier"]) > 1e-4
 
 
-def test_combined_score_and_floor_ok_contracts(brats_mod):
-    # combined_score uses 6-region lesion Dice+NSD, excludes -1.0, penalizes 0.0
-    lm = {
-        "WT_lesion_dice": 0.8, "WT_lesion_nsd": 0.6,
-        "TC_lesion_dice": 0.4, "TC_lesion_nsd": 0.2,
-        "ET_lesion_dice": -1.0, "ET_lesion_nsd": -1.0,
-        "NET_lesion_dice": -1.0, "NET_lesion_nsd": -1.0,
-        "CC_lesion_dice": -1.0, "CC_lesion_nsd": -1.0,
-        "ED_lesion_dice": -1.0, "ED_lesion_nsd": -1.0,
-    }
-    assert brats_mod.combined_score({}, lm) == pytest.approx(0.5, abs=1e-6)
+def test_trainer_checkpoint_score_equals_evaluate_on_same_predictions(brats_mod, tmp_path):
+    """One definition: the trainer path (per case -> mean skipping -1 -> combined_score) gives the same checkpoint
+    score as src/metrics/evaluate.py on the same predictions, including not-scored (both-empty) regions."""
+    from src.metrics.evaluate import score_run
+    np = brats_mod.np
+    rng = np.random.default_rng(0)
+    cases = []
+    for i in range(4):
+        gt = np.zeros((24, 24, 24), np.uint8)
+        gt[4:14, 4:14, 4:14] = 4
+        gt[6:12, 6:12, 6:12] = 2
+        if i % 2:
+            gt[7:9, 7:9, 7:9] = 1      # ET only in odd cases
+        pred = gt.copy()
+        pred[rng.random(gt.shape) < 0.02] = 2  # scattered NET specks: strict FPs
+        if i == 2:
+            pred[18:21, 18:21, 18:21] = 3  # CC on a case without CC
+        cases.append((gt, pred))
+        np.savez_compressed(tmp_path / f"C{i}.npz", gt=gt, pred_post=pred, pred_raw=pred,
+                            spacing=np.ones(3, np.float32), spacing_default=False,
+                            soft_mean_in_gt=np.full(4, .5, np.float32), soft_max=np.ones(4, np.float32))
+    per_case = [brats_mod._eval_single_case_metrics(p, g) for g, p in cases]
+    _, cd, lm = brats_mod._aggregate_case_metrics(per_case)
+    assert brats_mod.combined_score(cd, lm) == pytest.approx(score_run(tmp_path)["summary"]["checkpoint_score"], abs=1e-12)
 
-    lm_fp = dict(lm, ET_lesion_dice=0.0, ET_lesion_nsd=0.0)
-    assert brats_mod.combined_score({}, lm_fp) == pytest.approx(1.0 / 3.0, abs=1e-6)
+
+def test_resume_drops_a_best_score_from_another_definition(brats_mod, tmp_path, monkeypatch):
+    """A checkpoint whose best score was computed under an older definition (no score_def) must not be compared
+    with D-016 scores: resume resets it and the next full-val becomes the best."""
+    from test_bratsv18_v2 import _v1_run
+    _v1_run(brats_mod, tmp_path, monkeypatch, epochs=1)
+    for path, key in ((brats_mod.MODEL_SAVE_PATH, "combined_score"), (brats_mod.LOCAL_CKPT_PATH, "best_combined_score")):
+        ck = torch.load(path, weights_only=False)
+        ck[key] = 0.9  # old-definition score, higher than anything the new run reports
+        ck.pop("score_def", None)
+        torch.save(ck, path)
+    monkeypatch.setattr(brats_mod, "combined_score", lambda *a, **k: 0.5)
+    _v1_run(brats_mod, tmp_path, monkeypatch, epochs=2)
+    best = torch.load(brats_mod.MODEL_SAVE_PATH, weights_only=False)
+    assert (best["combined_score"], best["score_def"]) == (0.5, brats_mod.SCORE_DEF)
+    kept = torch.load(brats_mod.MODEL_SAVE_PATH[:-3] + "_pre_d016.pt", weights_only=False)
+    assert kept["combined_score"] == 0.9 and "score_def" not in kept  # old best kept, not overwritten
+
+
+def test_combined_score_and_floor_ok_contracts(brats_mod):
+    # combined_score = evaluate.checkpoint_score: mean over regions of mean(F1, gDice, gNSD); -1.0 regions left out
+    lm = {f"{r}_{k}": -1.0 for r in ("ET", "NET", "CC", "ED") for k in ("f1ck", "gdice", "gnsd")}
+    lm.update({
+        "WT_f1ck": 1.0, "WT_gdice": 0.8, "WT_gnsd": 0.6,   # region mean 0.8
+        "TC_f1ck": 0.6, "TC_gdice": 0.4, "TC_gnsd": 0.2,   # region mean 0.4
+    })
+    assert brats_mod.combined_score({}, lm) == pytest.approx(0.6, abs=1e-6)
+
+    lm_fp = dict(lm, ET_f1ck=0.0, ET_gdice=0.0, ET_gnsd=0.0)  # FP on an absent class scores 0 and counts
+    assert brats_mod.combined_score({}, lm_fp) == pytest.approx(0.4, abs=1e-6)
+    nothing = {f"{r}_{k}": -1.0 for r in ("ET", "NET", "CC", "ED", "TC", "WT") for k in ("f1ck", "gdice", "gnsd")}
+    assert brats_mod.combined_score({"WT": 0.9}, nothing) == -1.0  # nothing scored: never a best, no voxel fallback
 
     # floor_ok includes c4, rejects 0 predictions, rejects all -1
     good = {"WT_recall": 0.7, "c1": 0.2, "c2": 0.2, "c3": 0.2, "c4": 0.2}
@@ -1116,7 +1167,7 @@ def test_validate_no_hnm_leak_and_validate_hd95_full_spacing(brats_mod, tmp_path
     brats_mod.hard_negative_miner.reset()
     raw_m, post_m = brats_mod.validate(model, vld, crit, torch.device("cpu"))
     assert len(brats_mod.hard_negative_miner) == 0, "validate() must never update hard_negative_miner"
-    assert "WT_lesion_dice" in post_m["lesion"] and "ED_lesion_dice" in post_m["lesion"]
+    assert "WT_gdice" in post_m["lesion"] and "ED_gdice" in post_m["lesion"]
     assert raw_m["loss"] >= 0.0
 
     # validate_hd95 evaluates all val_files when n=None and returns full-vol keys
@@ -1200,9 +1251,9 @@ def test_r4_validation_cadence_and_jsonl_fields(brats_mod, tmp_path, monkeypatch
     ]
     assert [r["full_val_ran"] for r in rows] == [False, False, True, True]
     assert rows[0]["full_combined_score"] is None
-    assert rows[0]["full_wt_lesion_dice"] is None
+    assert rows[0]["full_wt_gdice"] is None
     assert isinstance(rows[2]["full_combined_score"], float)
-    assert isinstance(rows[3]["full_wt_lesion_dice"], float)
+    assert isinstance(rows[3]["full_wt_gdice"], float)
 
 
 def test_r1_architecture_freeze_unet3d_contract(brats_mod):

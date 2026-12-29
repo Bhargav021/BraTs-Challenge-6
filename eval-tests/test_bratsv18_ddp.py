@@ -266,7 +266,7 @@ def test_resume_colab_ckpt_on_kaggle_layout_continues_at_17(tmp_path, v2_cache):
                          cwd=str(REPO_ROOT), env=_env(tmp_path), capture_output=True, text=True, timeout=240)
     assert res.returncode == 0, res.stderr[-3000:]
     ck = torch.load(colab / "resume_checkpoint_v18.pt", weights_only=False)
-    ck.update(epoch=16, best_combined_score=0.27315)
+    ck.update(epoch=16, best_combined_score=0.27315)  # score_def already current: written by this trainer
     torch.save(ck, colab / "resume_checkpoint_v18.pt")
     best = torch.load(colab / "best_brats_v18.pt", weights_only=False)
     best.update(epoch=10, combined_score=0.27315)
@@ -332,3 +332,56 @@ def test_stage_resume_reads_past_a_torn_metrics_line(tmp_path):
     with open(newest / "metrics_v18.jsonl", "a") as f:
         f.write('{"epoch": 41, "seg_lo')          # SIGKILL mid-write
     assert Path(kt.stage_resume(tmp_path / "in", tmp_path / "out")) == newest
+
+
+def test_probe_switches_train_infer_and_leave_a_trace(tmp_path, v2_cache):
+    """F8 path on 2 ranks: plain b0 snapshot -> --init-from with S, L and P on -> infer writes presence probabilities."""
+    base, out = tmp_path / "plain_run", tmp_path / "f8"
+    args = [a for a in _argv(v2_cache, base, 2, 1, 1, "--recipe", "b0", "--snapshot-every", "1") if a != "--skip-alignment-check"]
+    args[args.index("--num-workers") + 1] = "1"
+    res, _ = _torchrun(tmp_path, _runner(tmp_path), *args, timeout=300)
+    assert res.returncode == 0, res.stderr[-3000:]
+    snap = sorted((base / "snapshots").glob("*.pt"))[-1]
+    hard = tmp_path / "hard.json"
+    hard.write_text(json.dumps({"hard_cases": {v2_cache["train_ids"][0]: ["CC"]}}))
+    args = [str(out) if a == str(base) else a for a in map(str, args)]
+    res, _ = _torchrun(tmp_path, _runner(tmp_path), *args, "--init-from", str(snap), "--seed", "108", "--lr", "0.005", "--absent-dice",
+                       "--presence-head", "--hard-cases", str(hard), "--patch-val-cases", "1", timeout=300)
+    assert res.returncode == 0, res.stderr[-3000:]
+    log = (out / "train.log").read_text()
+    assert f"[INIT] weights from {snap}" in log and "1 hard-negative cases drawn x3" in log and "LR=0.005" in log
+    ck = torch.load(sorted((out / "snapshots").glob("*.pt"))[-1], weights_only=False)
+    assert ck["flags"]["presence"] and ck["flags"]["absent_dice"] and ck["flags"]["seed"] == 108
+    before = torch.load(snap, weights_only=False)["model"]
+    assert "pres.weight" in ck["model"] and not torch.equal(before["enc.0.0.0.weight"], ck["model"]["enc.0.0.0.weight"])
+
+
+def test_naming_loss_and_cc_bank_train_on_two_ranks(tmp_path, v2_cache):
+    """Arm T of PROBE-PROTOCOL-2 on 2 ranks: both switches on, train donors only, named patch-val case, trace in the snapshot."""
+    m = torch.zeros(4, 4, 4, dtype=torch.bool)
+    m[1:, 1:, 1:] = True
+    bank = [{"id": i, "mask": m, "contrast": torch.ones(4, 4, 4, 4).half()} for i in v2_cache["train_ids"][:2]]
+    torch.save(bank, tmp_path / "bank.pt")
+    out = tmp_path / "arm_t"
+    args = [a for a in _argv(v2_cache, out, 2, 1, 1, "--recipe", "b0", "--snapshot-every", "1") if a != "--skip-alignment-check"]
+    args[args.index("--num-workers") + 1] = "1"
+    extra = ("--naming-loss", "--cc-bank", str(tmp_path / "bank.pt"), "--patch-val-ids", v2_cache["val_ids"][1])
+    res, _ = _torchrun(tmp_path, _runner(tmp_path), *args, *extra, timeout=300)
+    assert res.returncode == 0, res.stderr[-3000:]
+    assert "2 cyst donors" in (out / "train.log").read_text()
+    ck = torch.load(sorted((out / "snapshots").glob("*.pt"))[-1], weights_only=False)
+    assert ck["flags"]["naming"] and ck["flags"]["cc_bank"]
+    torch.save(bank + [{**bank[0], "id": v2_cache["val_ids"][0]}], tmp_path / "bank.pt")      # a val donor is refused
+    args = [str(tmp_path / "leak") if a == str(out) else a for a in map(str, args)]
+    res, _ = _torchrun(tmp_path, _runner(tmp_path), *args, *extra, timeout=300)
+    assert res.returncode and "outside the train split" in res.stderr
+
+
+def test_init_from_refuses_a_folder_that_would_resume(tmp_path, v2_cache):
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / "resume_checkpoint_v18.pt").write_bytes(b"x" * 2000)
+    args = [*map(str, _argv(v2_cache, out, 1, 1, 1, "--recipe", "b0")), "--init-from", "ep095.pt"]
+    res = subprocess.run([sys.executable, str(_runner(tmp_path)), *args], cwd=str(REPO_ROOT), env=_env(tmp_path),
+                         capture_output=True, text=True, timeout=100)
+    assert res.returncode and "--init-from" in res.stderr and "resume" in res.stderr

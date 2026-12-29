@@ -4,12 +4,13 @@
     python -m src.infer --labels-only --split train|val|all --splits S --data-dir D --out-dir O
 
 Reuses the training script's model, normalization and sliding-window inference
-(codebase/Bratsv18.py) so evaluation sees exactly what training validated. No TTA.
+(codebase/Bratsv18.py) so evaluation sees exactly what training validated. TTA only with --tta.
 Per case: O/<id>.npz {pred_raw, pred_post, gt (uint8, (D,H,W)), spacing, spacing_default,
-soft_mean_in_gt[4], soft_max[4]}; plus O/meta.json. Failed cases are recorded, never dropped.
+soft_mean_in_gt[4], soft_max[4], probs (float16, only with --save-probs)}; plus O/meta.json. --save-maps adds O/../maps/<id>.npz. Failed cases are recorded, never dropped.
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import subprocess
@@ -49,7 +50,42 @@ def _label_audit(lab: np.ndarray) -> dict:
     return out
 
 
-def _predict_case(model, path: Path, device, nifti_dir: "str | Path | None" = None) -> "tuple[dict | None, dict | None]":
+class MirrorTTA(torch.nn.Module):
+    """Mean softmax over the 8 mirror combinations, returned as (wt, log-probabilities): logits_to_probs gives it back."""
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        wt, p = 0, 0
+        for dims in (c for n in range(4) for c in itertools.combinations((2, 3, 4), n)):
+            w, c = self.model(torch.flip(x, dims))
+            wt, p = wt + w.flip(dims).float() / 8, p + torch.softmax(c.float(), 1).flip(dims) / 8
+        return wt, p.clamp_min(1e-12).log()
+
+
+def ablate(img, lbl, head, what):
+    """G3 input ablation. A modality name: that channel becomes its in-head mean. ctx<k>: everything outside the GT
+    tumour box grown by k voxels becomes the channel's in-head mean (inside the head only, so the head shape stays)."""
+    img = img.clone()
+    mean = torch.stack([c[head].mean() for c in img])
+    if what in pp.MODS:
+        c = pp.MODS.index(what)
+        img[c][head] = mean[c]
+    elif what.startswith("ctx"):
+        k, nz = int(what[3:]), torch.nonzero(lbl > 0)
+        drop = head.clone()
+        if len(nz):
+            drop[tuple(slice(max(0, int(a) - k), int(b) + k + 1) for a, b in zip(nz.min(0).values, nz.max(0).values))] = False
+        for c in range(len(img)):
+            img[c][drop] = mean[c]
+    else:
+        raise ValueError(f"unknown ablation {what!r}")
+    return img
+
+
+def _predict_case(model, path: Path, device, nifti_dir: "str | Path | None" = None,
+                  save_probs: bool = False, ablation: "str | None" = None) -> "tuple[dict | None, dict | None]":
     img, lbl, spacing, case_meta = B.load_volume(str(path))
     if case_meta is None:
         # Training cache (InputScans_Final) is (D, 240, 155) with D cropped per case. Kaggle
@@ -59,6 +95,8 @@ def _predict_case(model, path: Path, device, nifti_dir: "str | Path | None" = No
                              f"is not the training layout (C, D, {TRAIN_HW[0]}, {TRAIN_HW[1]}) / (D, {TRAIN_HW[0]}, {TRAIN_HW[1]})")
     if lbl is None and nifti_dir is None:
         raise ValueError(f"{Path(path).name}: no label and no --nifti-dir")
+    if ablation:
+        img = ablate(img, lbl, torch.load(path, map_location="cpu", weights_only=False, mmap=True)["mask"].bool(), ablation)
     pm = B.sliding_window_inference(model, img, patch_size=B.PATCH_SIZE, overlap=B.HD95_SLIDING_OVERLAP,
                                     device=device, use_tta=False)  # (5, D, H, W) probs
     del img
@@ -70,6 +108,11 @@ def _predict_case(model, path: Path, device, nifti_dir: "str | Path | None" = No
         return None, case_meta
     gt = lbl.numpy().astype(np.uint8)  # (D, H, W); labels are 0..4
     p = pm.numpy()
+    presence = {}
+    if getattr(model, "pres", None) is not None:   # P probe: one patch centred on the predicted tumour, as trained
+        img = B.load_volume(str(path))[0]
+        x = B.centre_patch(img, torch.from_numpy(pred_post > 0), B.PATCH_SIZE)
+        presence = {"presence": torch.sigmoid(model.presence(x[None].float().to(device))).cpu().numpy()[0]}
     soft_mean = [float(p[c][gt == c].mean()) if (gt == c).any() else np.nan for c in range(1, 5)]
     return {
         "pred_raw": p.argmax(0).astype(np.uint8), "pred_post": pred_post,
@@ -77,7 +120,26 @@ def _predict_case(model, path: Path, device, nifti_dir: "str | Path | None" = No
         "spacing_default": np.bool_(spacing is B.DEFAULT_VOXEL_SPACING),
         "soft_mean_in_gt": np.asarray(soft_mean, np.float32),
         "soft_max": np.asarray([p[c].max() for c in range(1, 5)], np.float32),
+        **presence, **({"probs": p.astype(np.float16)} if save_probs else {}),
     }, case_meta
+
+
+def _save(path: Path, arrays: dict) -> None:
+    """Never leave a truncated npz for the scorer to glob."""
+    tmp = path.with_name(f".{path.stem}.tmp.npz")
+    try:
+        np.savez_compressed(tmp, **arrays)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _reduced(z: dict) -> dict:
+    """Softmax and labels of the voxels that are not confident background; every other voxel is 0 in raw, post and gt."""
+    p = z["probs"]
+    ix = np.flatnonzero((p[0] < 0.99) | (z["gt"] > 0) | (z["pred_post"] > 0))
+    return {"ix": ix.astype(np.int32), "shape": np.array(p.shape[1:]), "p": p.reshape(5, -1)[:, ix], "gt": z["gt"].flat[ix],
+            "raw": z["pred_raw"].flat[ix], "post": z["pred_post"].flat[ix], "spacing": z["spacing"]}
 
 
 def main(argv: "list[str] | None" = None) -> int:
@@ -93,12 +155,23 @@ def main(argv: "list[str] | None" = None) -> int:
     ap.add_argument("--split", default="val", choices=("train", "val", "all"))
     ap.add_argument("--clahe-dir", default=None)
     ap.add_argument("--nifti-dir", default=None)
+    ap.add_argument("--save-probs", action="store_true", help="also store softmax (5, D, H, W) float16 in each npz")
+    ap.add_argument("--save-maps", action="store_true", help="also write compact softmax files to <out-dir>/../maps")
+    ap.add_argument("--shard", default=None, help="i/n: every n-th case from case i (0-based); writes meta_shard<i>.json")
+    ap.add_argument("--tta", action="store_true", help="8-flip mirror TTA")
+    ap.add_argument("--ablate", default=None, help="G3: t1c|t1n|t2f|t2w (in-head mean) or ctx<k> (GT tumour box grown by k)")
     a = ap.parse_args(argv)
     if not a.labels_only and not a.ckpt:
         ap.error("--ckpt is required unless --labels-only")
+    shard, n_shards = map(int, (a.shard or "0/1").split("/"))
+    if not 0 <= shard < n_shards:
+        ap.error(f"--shard {a.shard}: need 0 <= i < n")
     out, data = Path(a.out_dir), Path(a.data_dir)
     out.mkdir(parents=True, exist_ok=True)
-    ids = _ids(a.splits, a.split)[: a.limit]
+    meta_path, maps = out / (f"meta_shard{shard}.json" if a.shard else "meta.json"), out.parent / "maps"
+    if a.save_maps:
+        maps.mkdir(exist_ok=True)
+    ids = _ids(a.splits, a.split)[: a.limit][shard::n_shards]
 
     if a.labels_only:
         audit = {}
@@ -119,18 +192,27 @@ def main(argv: "list[str] | None" = None) -> int:
     spec = (ck.get("flags") or {}).get("input", B.V1_SPEC)
     B.apply_input_spec(spec, a.clahe_dir)
     B.apply_recipe((ck.get("flags") or {}).get("recipe", "v18"))   # b0 builds PlainUNet and never gates
+    B.apply_arch((ck.get("flags") or {}).get("arch", "plain"))
+    B.PRESENCE_HEAD = bool((ck.get("flags") or {}).get("presence", False))
     model = B.build_model()
     sd = ck.get("model") or ck.get("model_state_dict") or ck  # best ckpt / resume ckpt / bare state_dict
     model.load_state_dict(sd, strict=True)  # architecture drift aborts the run
     model.to(device).eval()
-    ck_epoch, ck_score = ck.get("epoch"), ck.get("combined_score")
+    if a.tta:
+        model = MirrorTTA(model).eval()
+    ck_epoch, ck_score, ck_def = ck.get("epoch"), ck.get("combined_score"), ck.get("score_def", "pre_d016")
     del ck
     if a.nifti_dir:
         Path(a.nifti_dir).mkdir(parents=True, exist_ok=True)
     meta = {"ckpt": str(a.ckpt), "ckpt_epoch": ck_epoch, "ckpt_combined_score": ck_score,
+            "ckpt_score_def": ck_def,
+            "postprocess": {"recipe": B.RECIPE, "wt_min": B.PP_WT_MIN if B.RECIPE == "b0" else B.MIN_COMPONENT_VOXELS,
+                            "comp_min": {str(k): v for k, v in B.PP_COMP_MIN.items()},
+                            "vol_min": {str(k): v for k, v in B.PP_VOL_MIN.items()}} if B.RECIPE == "b0" else
+                           {"recipe": B.RECIPE, "wt_min": B.MIN_COMPONENT_VOXELS},
             "input_spec": spec,
             "git_sha": _git_sha(), "script_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
-            "recipe": B.RECIPE, "gate": "none" if (a.no_gate or not B.WT_CONDITIONAL_GATING) else "wt", "tta": False, "device": a.device, "split": a.split,
+            "recipe": B.RECIPE, "gate": "none" if (a.no_gate or not B.WT_CONDITIONAL_GATING) else "wt", "tta": a.tta, "ablation": a.ablate, "device": a.device, "split": a.split,
             "n_total": len(ids), "n_ok": 0, "unlabeled": [], "failed": [], "sec_per_case": None}
     gate_before = B.WT_CONDITIONAL_GATING
     B.WT_CONDITIONAL_GATING = gate_before and not a.no_gate
@@ -139,13 +221,16 @@ def main(argv: "list[str] | None" = None) -> int:
         for i, f in enumerate(ids, 1):
             t0 = time.perf_counter()
             p = data / (f if f.endswith(".pt") else f + ".pt")
-            dst, tmp = out / f"{Path(f).stem}.npz", out / f".{Path(f).stem}.tmp.npz"
+            dst, dst_map = out / f"{Path(f).stem}.npz", maps / f"{Path(f).stem}.npz"
             try:
                 with torch.no_grad():
-                    npz_dict, _ = _predict_case(model, p, device, nifti_dir=a.nifti_dir)
+                    npz_dict, _ = _predict_case(model, p, device, nifti_dir=a.nifti_dir, save_probs=a.save_probs or a.save_maps, ablation=a.ablate)
                 if npz_dict is not None:
-                    np.savez_compressed(tmp, **npz_dict)
-                    os.replace(tmp, dst)  # never leave a truncated npz for the scorer to glob
+                    if a.save_maps:
+                        _save(dst_map, _reduced(npz_dict))
+                        if not a.save_probs:
+                            del npz_dict["probs"]
+                    _save(dst, npz_dict)
                     meta["n_ok"] += 1
                 else:
                     meta["unlabeled"].append(Path(f).stem)
@@ -154,13 +239,14 @@ def main(argv: "list[str] | None" = None) -> int:
             except Exception as e:  # recorded in meta.json, surfaced as n_failed by the scorer
                 meta["failed"].append({"id": Path(f).stem, "error": f"{type(e).__name__}: {e}"})
                 print(f"[infer] {i}/{len(ids)} {Path(f).stem} FAILED {type(e).__name__}: {e}", flush=True)
-                tmp.unlink(missing_ok=True)
                 dst.unlink(missing_ok=True)  # stale npz from an earlier run must not be scored
+                if a.save_maps:
+                    dst_map.unlink(missing_ok=True)
             meta["sec_per_case"] = float(np.mean(secs)) if secs else None
-            (out / "meta.json").write_text(json.dumps(meta, indent=1, default=float))  # survives a kill mid-run
+            meta_path.write_text(json.dumps(meta, indent=1, default=float))  # survives a kill mid-run
     finally:
         B.WT_CONDITIONAL_GATING = gate_before
-    (out / "meta.json").write_text(json.dumps(meta, indent=1, default=float))
+    meta_path.write_text(json.dumps(meta, indent=1, default=float))
     print(f"[infer] ok={meta['n_ok']} unlabeled={len(meta['unlabeled'])} failed={len(meta['failed'])} sec/case={meta['sec_per_case']}", flush=True)
     return 0 if (meta["n_ok"] or meta["unlabeled"] or not ids) else 1  # every case failing = systemic problem
 

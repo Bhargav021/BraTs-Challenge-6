@@ -355,7 +355,7 @@ def s06_label_noise(c: dict) -> list:
         tot = v["n_gt_lesions"] + v["n_gt_tiny"]
         if tot and v["n_gt_tiny"] / tot > 0.3:
             out.append(F(f"S06:{r}", "DATA", "med", f"{r} ground truth has many tiny components",
-                         [f"{v['n_gt_tiny']}/{tot} {r} GT components <= 50 mm3"], ["src/data/preprocess.py", "legacy/preprocessing/PreprocessingScans.py"],
+                         [f"{v['n_gt_tiny']}/{tot} {r} GT lesions <= 10 mm3 (dropped by the scorer)"], ["src/data/preprocess.py", "legacy/preprocessing/PreprocessingScans.py"],
                          "Audit label resampling (label_audit.json); tiny GT fragments are noisy targets."))
     return out
 
@@ -412,6 +412,9 @@ RULES = [l01_run_incomplete, l02_code_mismatch, l03_class_never_predicted, l04_f
 
 def diagnose(run_dir: "str | Path", scorecard: "dict | None" = None, scorecard_nogate: "dict | None" = None,
              now: "datetime | None" = None) -> list:
+    for sc in (scorecard, scorecard_nogate):  # S* rules read 2025 fields; strict has its own "Where it fails"
+        if sc and sc["meta"].get("rules") == "strict":
+            raise SystemExit("[diagnose] pass scorecard_brats2025.json; the strict scorecard reports its failures itself")
     c = {"run": load_run(run_dir), "sc": scorecard, "nogate": scorecard_nogate,
          "now": now or datetime.now(timezone.utc)}
     found = [f for rule in RULES for f in rule(c)]

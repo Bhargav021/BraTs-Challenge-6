@@ -54,14 +54,14 @@ def test_gt_empty_pred_present():
 
 
 def test_tiny_gt_lesion_ignored():
-    r = lesion_scores(cube((10, 10, 10), 3), np.zeros(SHAPE, bool), (1., 1., 1.))
+    r = lesion_scores(cube((10, 10, 10), 2), np.zeros(SHAPE, bool), (1., 1., 1.))  # 8 mm3 <= 10
     assert (r["dice"], r["nsd"], r["hd95"], r["n_gt"], r["n_gt_tiny"]) == (1.0, 1.0, 0.0, 0, 1)
 
 
 def test_pred_on_tiny_gt_is_not_fp():
     # reference: pred components overlapping any GT lesion (even a dropped tiny one) are not FP
-    g = cube((10, 10, 10), 3)
-    r = lesion_scores(g, g.copy(), (1., 1., 1.))
+    g = cube((10, 10, 10), 2)
+    r = lesion_scores(g, g | cube((10, 10, 12), (2, 2, 4)), (1., 1., 1.))  # 24-voxel pred kept, overlaps tiny GT
     assert (r["dice"], r["n_fp"], r["n_gt"]) == (1.0, 0, 0)
 
 
@@ -82,22 +82,33 @@ def test_lesion_touching_volume_edge():
 
 
 def test_threshold_uses_mm3():
-    g = cube((10, 10, 10), (3, 3, 4))  # 36 voxels
-    assert lesion_scores(g, g.copy(), (2., 1., 1.))["n_gt"] == 1  # 72 mm3 > 50
-    assert lesion_scores(g, g.copy(), (1., 1., 1.))["n_gt"] == 0  # 36 mm3 <= 50
+    g = cube((10, 10, 10), (1, 2, 3))  # 6 voxels
+    assert lesion_scores(g, g.copy(), (2., 1., 1.))["n_gt"] == 1  # 12 mm3 > 10
+    assert lesion_scores(g, g.copy(), (1., 1., 1.))["n_gt"] == 0  # 6 mm3 <= 10
 
 
 def test_dilation_merges_close_gt():
-    g = cube((5, 5, 5), 5) | cube((12, 5, 5), 5)  # 2-voxel gap
-    assert lesion_scores(g, g.copy(), (1., 1., 1.))["n_gt"] == 1
+    near = cube((5, 5, 5), 5) | cube((20, 5, 5), 5)  # 10-voxel gap: 5 dilations each side touch
+    far = cube((5, 5, 5), 5) | cube((21, 5, 5), 5)  # 11-voxel gap
+    assert lesion_scores(near, near.copy(), (1., 1., 1.))["n_gt"] == 1
+    assert lesion_scores(far, far.copy(), (1., 1., 1.))["n_gt"] == 2
 
 
 def test_one_pred_spans_two_gt():
-    g = cube((5, 5, 5), 5) | cube((18, 5, 5), 5)  # 8-voxel gap: stays two lesions
-    p = cube((5, 5, 5), (18, 5, 5))
+    g = cube((5, 5, 5), 5) | cube((22, 5, 5), 5)  # 12-voxel gap: stays two lesions
+    p = cube((5, 5, 5), (22, 5, 5))
     r = lesion_scores(g, p, (1., 1., 1.))
     assert (r["n_gt"], r["n_tp"], r["n_fp"]) == (2, 2, 0)
-    assert r["dice"] == pytest.approx(2 * 125 / (125 + 450))
+    assert r["dice"] == pytest.approx(2 * 125 / (125 + 550))
+
+
+def test_pred_specks_dropped_after_grouping():
+    # 2025 PED: predicted lesions are grouped by the same dilation, then groups <= 10 voxels are deleted
+    z = np.zeros(SHAPE, bool)
+    speck = lesion_scores(z, cube((10, 10, 10), 2), (1., 1., 1.))  # 8 voxels: deleted, both empty
+    assert (speck["dice"], speck["n_fp"]) == (1.0, 0)
+    pair = lesion_scores(z, cube((10, 10, 10), 2) | cube((10, 10, 16), 2), (1., 1., 1.))  # 16 voxels, one group
+    assert pair["n_fp"] == 1
 
 
 def test_shift_one_voxel():
@@ -112,7 +123,7 @@ def test_regions_from_labels():
         gt[cube(org, 5)] = lab
     pred = gt.copy()
     pred[pred == 4] = 0  # ED lesion missed
-    s = score_case(gt, pred, (1., 1., 1.))
+    s = score_case(gt, pred, (1., 1., 1.), "brats2025")
     assert s["TC"]["dice"] == pytest.approx(1.0)  # TC = 1+2+3, unaffected by ED
     assert s["WT"]["dice"] == pytest.approx(0.75)  # 3 of 4 lesions
     assert s["ED"]["dice"] == 0.0 and s["ET"]["dice"] == pytest.approx(1.0)
@@ -133,7 +144,7 @@ def test_score_run_counts_failed_and_empty(tmp_path):
     _write_case(tmp_path, "A", a, a)
     _write_case(tmp_path, "B", b, np.zeros(SHAPE, np.uint8), soft_et=0.07)
     (tmp_path / "meta.json").write_text(json.dumps({"failed": [{"id": "X", "error": "boom"}]}))
-    sc = score_run(tmp_path)
+    sc = score_run(tmp_path, rules="brats2025")
     assert sc["meta"]["n_failed"] == 1
     ed = sc["regions"]["ED"]
     assert (ed["n_cases"], ed["n_gt_present"], ed["n_both_empty"]) == (2, 1, 1)
@@ -153,8 +164,9 @@ def test_cli_writes_scorecard(tmp_path):
     _write_case(tmp_path, "A", a, a)
     out = tmp_path / "out"
     assert main(["--pred-dir", str(tmp_path), "--out-dir", str(out)]) == 0
-    assert json.loads((out / "scorecard.json").read_text())["regions"]["NET"]["dice_mean"] == 1.0
-    assert "| NET |" in (out / "scorecard.md").read_text()
+    assert json.loads((out / "scorecard_brats2025.json").read_text())["regions"]["NET"]["dice_mean"] == 1.0
+    assert json.loads((out / "scorecard.json").read_text())["regions"]["NET"]["global_dice_mean"] == 1.0
+    assert "| NET |" in (out / "scorecard.md").read_text() and "| NET |" in (out / "scorecard_brats2025.md").read_text()
 
 
 def test_meta_nan_sanitized(tmp_path):
@@ -174,10 +186,11 @@ def test_empty_pred_dir_fails_loudly(tmp_path):
 def test_scorecard_md_table_is_well_formed(tmp_path):
     a = np.zeros(SHAPE, np.uint8)
     _write_case(tmp_path, "A", a, a)
-    md = render_md(score_run(tmp_path))
-    rows = [l for l in md.splitlines() if l.startswith("|")]
-    assert len({l.count("|") for l in rows}) == 1  # header, separator and rows share a column count
-    assert set(rows[1].replace("|", "")) == {"-"}
+    for rules in ("strict", "brats2025"):
+        md = render_md(score_run(tmp_path, rules=rules))
+        rows = [l for l in md.splitlines() if l.startswith("|")]
+        assert len({l.count("|") for l in rows}) == 1  # header, separator and rows share a column count
+        assert set(rows[1].replace("|", "")) == {"-"}
 
 
 def test_interrupted_tmp_npz_is_ignored(tmp_path):
@@ -197,3 +210,12 @@ def test_spacing_default_and_incomplete_run_are_surfaced(tmp_path):
     assert sc["meta"]["n_spacing_default"] == 1 and sc["meta"]["incomplete"] is True
     md = render_md(sc)
     assert "spacing" in md and "INCOMPLETE" in md
+
+
+def test_nsd_averages_the_two_directed_fractions():
+    # 2025 reference (nnU-Net normalized_surface_dice): (frac pred-surface within tol + frac GT-surface within tol) / 2.
+    # A small pred in the corner of a large GT has ~96% of its surface within 1 mm but covers few GT surface points:
+    # the mean of fractions stays >= 0.48; pooling the points (the old formula) would give < 0.2.
+    g, p = cube((10, 10, 10), 10), cube((10, 10, 10), 3)
+    r = lesion_scores(g, p, (1., 1., 1.))
+    assert r["n_tp"] == 1 and r["nsd"] > 0.45

@@ -1,0 +1,15 @@
+ED-positive (>10 vox) 59, missed after post 14, found 45; ED-free 169, false alarm after post 29
+missed: ED in raw argmax but removed by post-processing: 11/14; raw ED voxels [83.0, 141.0, 199.0, 295.5, 344.0]
+false alarms present in raw: 73/169 (post keeps 29)
+missed  GT ED voxels [17.6, 35.5, 2096.0, 3911.25, 4997.3]  ED share of tumour [0.001, 0.002, 0.071, 0.12, 0.17]
+missed  soft ED volume / GT [0.019, 0.05, 0.186, 1.852, 6.45]  max p_ED inside GT ED [0.0, 0.009, 0.742, 0.992, 0.997]
+missed  raw label of GT ED voxels BG/ET/NET/CC/ED: [0.109 0.006 0.838 0.008 0.038]
+found   GT ED voxels [498.2, 5964.0, 20238.0, 47409.0, 76907.2]  ED share of tumour [0.015, 0.065, 0.186, 0.481, 0.643]
+found   soft ED volume / GT [0.188, 0.373, 1.004, 1.46, 4.726]  max p_ED inside GT ED [0.04, 0.994, 0.999, 1.0, 1.0]
+found   raw label of GT ED voxels BG/ET/NET/CC/ED: [0.155 0.027 0.265 0.005 0.549]
+ED-free  max p_ED anywhere: FA cases [0.993, 0.996, 0.999, 0.999, 1.0]  clean cases [0.007, 0.028, 0.108, 0.57, 0.951]
+missed   max p_ED anywhere [0.331, 0.814, 0.965, 0.994, 0.997]; soft ED volume missed [26.784, 63.205, 220.227, 374.492, 456.212] vs ED-free clean [1.535, 4.237, 13.646, 72.805, 229.423]
+presence if max p_ED >= 0.3: missed recovered 13/14, ED-free flagged 81/169
+presence if max p_ED >= 0.5: missed recovered 11/14, ED-free flagged 67/169
+presence if max p_ED >= 0.7: missed recovered 11/14, ED-free flagged 60/169
+presence if max p_ED >= 0.9: missed recovered 8/14, ED-free flagged 49/169

@@ -1,0 +1,1 @@
+- [Stage-2 relabel prior shift](stage2_relabel_prior_shift.md) — T-check scored proxy: no gain from rel; tissue-capped sampling over-calls ET/CC

@@ -17,19 +17,16 @@ six regions (ET, NET, CC, ED, TC, WT). Plain voxel-wise Dice is a proxy only —
 report it as if it were the challenge score.
 
 ## Repository layout
-Target layout (not yet built — see "Current state" below):
-- `src/data/` — preprocessing, dataset, sampling, augmentation
-- `src/models/` — architectures
-- `src/losses/` — loss functions
-- `src/metrics/` — lesion-wise Dice, NSD, evaluation harness
-- `src/train.py` — single entry point for training, config-driven
-- `src/infer.py` — sliding-window inference + post-processing
 - `configs/*.yaml` — one file per experiment; never hardcode hyperparameters in code
-- `experiments/<run_id>/` — config snapshot, logs, metrics.jsonl, checkpoints pointer
 - `docs/` — PROGRESS.md, DECISIONS.md, OPEN-QUESTIONS.md, MODEL-REFERENCE.md, ADR-001, literature/. The docs now live in the
   vault, `/home/bhargav/BraTS2025/BraTS/docs/`. The repo's own `docs/` is deleted; do not restore it.
 - `legacy/preprocessing/` — retired preprocessing code, provenance only
-- `scripts/` — Colab bridge and log tailing utilities
+
+### Research state (updated 2026-12-27)
+- **Read `/home/bhargav/BraTS2025/BraTS/docs/FINDINGS.md` before researching, testing or proposing anything.** It is the ledger of settled
+  results (baselines, where the score is lost, closed levers, power facts), with one evidence path per line. Add a line whenever a result lands.
+- Current baseline: plain nnU-Net recipe (B0 / P0, `--recipe b0`). Round 3 (`docs/PROBE-PROTOCOL-3.md`): P0 has 5 valid folds; arm E is not started.
+  The T check (tumour-relative channels, CPU) is in `experiments/probes3/t_check/`. Pending user decisions are at the top of `OPEN-QUESTIONS.md`.
 
 ### Current state (2026-12-19)
 - **Data path: built (cache v2, ADR-001).** `src/data/preprocess.py` builds the cache and holds
@@ -46,7 +43,7 @@ Target layout (not yet built — see "Current state" below):
   Its README maps each file to the cache it wrote. They are provenance only, and nothing imports them.
 - **Still flat at the repo root:** `3DdensTransModel.py`, `ScansVisualization.ipynb` and the DenseTrans
   notebooks. Do not restructure the rest into `src/` until that is explicitly decided
-  (see SETUP.md §"Day 1" and `OPEN-QUESTIONS.md`) — explain the tradeoff first.
+  (see `OPEN-QUESTIONS.md`) — explain the tradeoff first.
 - Google Drive also holds real run artifacts from prior work outside this repo
   (`best_brats_v15.pt`, `best_brats_v16.pt`, `prob_maps_v16/`). That history predates
   `experiments/` and isn't reconstructable from git alone; ask before assuming what a given
@@ -69,22 +66,7 @@ Target layout (not yet built — see "Current state" below):
 - Local dev machine: Linux, no GPU, no local Google Drive mount. Code editing, CPU-only
   tests, and log/metric analysis only. GPU training happens on Colab.
 - The Google account for Colab is **blimbasi@usc.edu** — see `configs/paths.yaml`.
-- **Primary Colab bridge: the official `colab` CLI** (`google-colab-cli`, installed at
-  `~/.local/bin/colab`, authenticated with `--auth oauth2`). `colab new`/`exec`/`run`
-  provision and drive GPU sessions headlessly from this machine — no copy-pasting cells
-  into a browser tab. `colab log` reads output, `colab download` retrieves checkpoints.
-  See `.claude/agents/colab-runner.md` for the full command set.
-- **Live-notebook debugging: `colab-mcp`**, a project-scoped MCP server (`.mcp.json`)
-  that bridges to a Colab notebook already open in the user's browser — use when the
-  human is working in a notebook by hand and wants Claude to see/react to it directly.
-- **Legacy fallback: git + Drive mirror.** `scripts/colab_bootstrap.py` prints a cell to
-  paste manually; results mirror to `/content/drive/MyDrive/brats_runs/<run_id>/`, read
-  via the **MCP Google Drive connector** (`mcp__claude_ai_Google_Drive__*`) since this
-  machine has no local Drive mount — not `scripts/tail_run.py`. Only used if the CLI is
-  unavailable. See `scripts/colab_ssh_setup.md` for why the cloudflared SSH tunnel this
-  originally used was retired (Colab's ToS restricts unmanaged remote shells on free
-  tier and kills them without warning; the `colab` CLI's own keep-alive + `colab ssh`
-  supersede it).
+- Colab bridge (CLI, live notebook, Drive fallback): see the `colab-bridge` skill.
 
 ## Working agreements with me (the human)
 - Explain before you implement anything architectural. Give me the tradeoff, not just the code.

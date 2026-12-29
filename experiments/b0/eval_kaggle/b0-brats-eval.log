@@ -1,0 +1,145 @@
+[{"stream_name":"stdout","time":0.981329299,"data":"+ nvidia-smi -L; nproc; free -g\n"}
+,{"stream_name":"stdout","time":1.019140836,"data":"GPU 0: Tesla T4 (UUID: GPU-a9944318-5330-23d8-e206-8f7fba69089f)\n"}
+,{"stream_name":"stdout","time":1.019157193,"data":"GPU 1: Tesla T4 (UUID: GPU-8a4f6e83-3e81-3334-72d3-50dda72171df)\n"}
+,{"stream_name":"stdout","time":1.028715906,"data":"4\n"}
+,{"stream_name":"stdout","time":1.055034462,"data":"               total        used        free      shared  buff/cache   available\n"}
+,{"stream_name":"stdout","time":1.0550497,"data":"Mem:              31           1          25           0           4          30\n"}
+,{"stream_name":"stdout","time":1.055052916,"data":"Swap:              0           0           0\n"}
+,{"stream_name":"stdout","time":1.875404655,"data":"+ tar xzf /kaggle/input/datasets/lbhargav0914/b0-evalpkg/evalpkg.tgz -C /tmp/pkg\n"}
+,{"stream_name":"stdout","time":6.59722231,"data":"DATA=/kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0: 39 val ids, 0 missing\n"}
+,{"stream_name":"stdout","time":289.304498562,"data":"+ tail -n 3 /kaggle/working/eval/*.log\n"}
+,{"stream_name":"stdout","time":289.308737441,"data":"==\u003e /kaggle/working/eval/infer_ep090.log \u003c==\n"}
+,{"stream_name":"stdout","time":289.308779145,"data":"[infer] 38/39 BraTS-PED-00256-000 6.1s\n"}
+,{"stream_name":"stdout","time":289.30878737,"data":"[infer] 39/39 BraTS-PED-00263-000 7.2s\n"}
+,{"stream_name":"stdout","time":289.308792353,"data":"[infer] ok=39 unlabeled=0 failed=0 sec/case=6.752201534230762\n"}
+,{"stream_name":"stdout","time":289.308797616,"data":"\n"}
+,{"stream_name":"stdout","time":289.308802109,"data":"==\u003e /kaggle/working/eval/infer_ep100.log \u003c==\n"}
+,{"stream_name":"stdout","time":289.308807397,"data":"[infer] 38/39 BraTS-PED-00256-000 5.4s\n"}
+,{"stream_name":"stdout","time":289.308811164,"data":"[infer] 39/39 BraTS-PED-00263-000 8.2s\n"}
+,{"stream_name":"stdout","time":289.308815296,"data":"[infer] ok=39 unlabeled=0 failed=0 sec/case=6.761764263230768\n"}
+,{"stream_name":"stdout","time":289.308819593,"data":"\n"}
+,{"stream_name":"stdout","time":289.308823575,"data":"==\u003e /kaggle/working/eval/labels.log \u003c==\n"}
+,{"stream_name":"stdout","time":289.308827583,"data":"[labels] 257/259 BraTS-PED-00250-000\n"}
+,{"stream_name":"stdout","time":289.308831986,"data":"[labels] 258/259 BraTS-PED-00256-000\n"}
+,{"stream_name":"stdout","time":289.308836056,"data":"[labels] 259/259 BraTS-PED-00263-000\n"}
+,{"stream_name":"stdout","time":289.308977857,"data":"[stages] rc={'ep090': 0, 'ep100': 0, 'labels': 0}\n"}
+,{"stream_name":"stdout","time":289.308989747,"data":"+ /usr/bin/python3 -m src.metrics.evaluate --pred-dir /kaggle/working/eval/ep090/preds --out-dir /kaggle/working/eval/ep090\n"}
+,{"stream_name":"stdout","time":387.219422921,"data":"[evaluate] scored 39 cases (failed 0) -\u003e /kaggle/working/eval/ep090\n"}
+,{"stream_name":"stdout","time":387.265761586,"data":"+ /usr/bin/python3 -m src.metrics.evaluate --pred-dir /kaggle/working/eval/ep090/preds --out-dir /kaggle/working/eval/ep090/raw --pred-key pred_raw\n"}
+,{"stream_name":"stdout","time":484.792607583,"data":"[evaluate] scored 39 cases (failed 0) -\u003e /kaggle/working/eval/ep090/raw\n"}
+,{"stream_name":"stdout","time":484.843551295,"data":"+ cp /kaggle/working/eval/ep090/preds/meta.json /kaggle/working/eval/ep090/meta.json\n"}
+,{"stream_name":"stdout","time":484.849990375,"data":"+ /usr/bin/python3 -m src.diagnose --run-dir /tmp/pkg/results/b0 --out-dir /kaggle/working/eval/ep090 --scorecard /kaggle/working/eval/ep090/scorecard.json\n"}
+,{"stream_name":"stdout","time":485.296855882,"data":"[diagnose] 19 findings -\u003e /kaggle/working/eval/ep090\n"}
+,{"stream_name":"stdout","time":485.342226863,"data":"+ cat /kaggle/working/eval/ep090/scorecard.md; head -n 12 /kaggle/working/eval/ep090/raw/scorecard.md\n"}
+,{"stream_name":"stdout","time":485.346356033,"data":"# Scorecard\n"}
+,{"stream_name":"stdout","time":485.346371617,"data":"\n"}
+,{"stream_name":"stdout","time":485.346374637,"data":"ckpt: `/tmp/pkg/results/b0/best_brats_v18.pt` (epoch 90) · pred: `pred_post` · gate: none · tta: False · scored 39 · failed 0\n"}
+,{"stream_name":"stdout","time":485.346377869,"data":"\n"}
+,{"stream_name":"stdout","time":485.346380027,"data":"| Region | Dice mean | Dice mean (GT present) | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty | empty-GT FP | TP | FN | FP | tiny GT | small det |\n"}
+,{"stream_name":"stdout","time":485.346382583,"data":"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"}
+,{"stream_name":"stdout","time":485.346399308,"data":"| ET | 0.633 | 0.623 | 0.782 | 0.655 | 0.781 | 86.649 | 30 | 6 | 3 | 22 | 4 | 10 | 18 | 0.400 |\n"}
+,{"stream_name":"stdout","time":485.346403752,"data":"| NET | 0.792 | 0.792 | 0.885 | 0.696 | 0.769 | 36.740 | 39 | 0 | 0 | 40 | 1 | 42 | 11 | 1.000 |\n"}
+,{"stream_name":"stdout","time":485.346407676,"data":"| CC | 0.442 | 0.308 | 0.276 | 0.449 | 0.317 | 179.226 | 17 | 12 | 10 | 7 | 2 | 25 | 26 | 0.750 |\n"}
+,{"stream_name":"stdout","time":485.346411665,"data":"| ED | 0.687 | 0.484 | 1.000 | 0.686 | 1.000 | 86.455 | 12 | 21 | 6 | 7 | 2 | 14 | 11 | 1.000 |\n"}
+,{"stream_name":"stdout","time":485.346415518,"data":"| TC | 0.867 | 0.867 | 0.924 | 0.744 | 0.788 | 19.228 | 39 | 0 | 0 | 40 | 2 | 1 | 19 | – |\n"}
+,{"stream_name":"stdout","time":485.34641932,"data":"| WT | 0.895 | 0.895 | 0.926 | 0.782 | 0.807 | 13.747 | 39 | 0 | 0 | 40 | 2 | 0 | 18 | – |\n"}
+,{"stream_name":"stdout","time":485.346423343,"data":"\n"}
+,{"stream_name":"stdout","time":485.346426456,"data":"## Worst 5 cases per region (by lesion-wise Dice)\n"}
+,{"stream_name":"stdout","time":485.346430231,"data":"\n"}
+,{"stream_name":"stdout","time":485.346433603,"data":"- ET: BraTS-PED-00013-000, BraTS-PED-00071-000, BraTS-PED-00078-000, BraTS-PED-00117-000, BraTS-PED-00144-000\n"}
+,{"stream_name":"stdout","time":485.346437803,"data":"- NET: BraTS-PED-00019-000, BraTS-PED-00099-000, BraTS-PED-00089-000, BraTS-PED-00035-000, BraTS-PED-00144-000\n"}
+,{"stream_name":"stdout","time":485.346441483,"data":"- CC: BraTS-PED-00023-000, BraTS-PED-00035-000, BraTS-PED-00038-000, BraTS-PED-00050-000, BraTS-PED-00060-000\n"}
+,{"stream_name":"stdout","time":485.346445193,"data":"- ED: BraTS-PED-00008-000, BraTS-PED-00013-000, BraTS-PED-00078-000, BraTS-PED-00112-000, BraTS-PED-00127-000\n"}
+,{"stream_name":"stdout","time":485.34644953,"data":"- TC: BraTS-PED-00019-000, BraTS-PED-00035-000, BraTS-PED-00023-000, BraTS-PED-00144-000, BraTS-PED-00185-000\n"}
+,{"stream_name":"stdout","time":485.346453594,"data":"- WT: BraTS-PED-00023-000, BraTS-PED-00035-000, BraTS-PED-00185-000, BraTS-PED-00008-000, BraTS-PED-00099-000\n"}
+,{"stream_name":"stdout","time":485.34645744,"data":"\n"}
+,{"stream_name":"stdout","time":485.346460734,"data":"## Conventions\n"}
+,{"stream_name":"stdout","time":485.346464337,"data":"\n"}
+,{"stream_name":"stdout","time":485.346467977,"data":"- dil_iter: 3\n"}
+,{"stream_name":"stdout","time":485.346471627,"data":"- dil_structure: generate_binary_structure(3,2)\n"}
+,{"stream_name":"stdout","time":485.346475127,"data":"- connectivity: 26\n"}
+,{"stream_name":"stdout","time":485.346478912,"data":"- min_vol_mm3: 50.0\n"}
+,{"stream_name":"stdout","time":485.346482948,"data":"- min_vol_rule: GT lesions with vol_mm3 \u003c= 50 dropped\n"}
+,{"stream_name":"stdout","time":485.346487172,"data":"- nsd_tol_mm: 1.0\n"}
+,{"stream_name":"stdout","time":485.346500704,"data":"- hd95_penalty: 374.0\n"}
+,{"stream_name":"stdout","time":485.346505041,"data":"- both_empty: dice=1, nsd=1, hd95=0\n"}
+,{"stream_name":"stdout","time":485.346508967,"data":"- empty_gt_with_pred: dice=0, nsd=0, hd95=374\n"}
+,{"stream_name":"stdout","time":485.346512727,"data":"- score: sum(lesion dice) / (n_gt_kept + n_fp)\n"}
+,{"stream_name":"stdout","time":485.346517444,"data":"- source: BraTS-2023-Metrics metrics.py PED; 2025 unconfirmed\n"}
+,{"stream_name":"stdout","time":485.349288183,"data":"# Scorecard\n"}
+,{"stream_name":"stdout","time":485.349321494,"data":"\n"}
+,{"stream_name":"stdout","time":485.349327109,"data":"ckpt: `/tmp/pkg/results/b0/best_brats_v18.pt` (epoch 90) · pred: `pred_raw` · gate: none · tta: False · scored 39 · failed 0\n"}
+,{"stream_name":"stdout","time":485.349332447,"data":"\n"}
+,{"stream_name":"stdout","time":485.349336917,"data":"| Region | Dice mean | Dice mean (GT present) | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty | empty-GT FP | TP | FN | FP | tiny GT | small det |\n"}
+,{"stream_name":"stdout","time":485.349341902,"data":"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"}
+,{"stream_name":"stdout","time":485.349346097,"data":"| ET | 0.427 | 0.488 | 0.391 | 0.449 | 0.394 | 175.298 | 30 | 2 | 7 | 24 | 2 | 55 | 18 | 0.800 |\n"}
+,{"stream_name":"stdout","time":485.349350177,"data":"| NET | 0.791 | 0.791 | 0.884 | 0.696 | 0.784 | 36.714 | 39 | 0 | 0 | 40 | 1 | 42 | 11 | 1.000 |\n"}
+,{"stream_name":"stdout","time":485.349354328,"data":"| CC | 0.287 | 0.248 | 0.000 | 0.296 | 0.000 | 239.721 | 17 | 7 | 15 | 8 | 1 | 79 | 26 | 1.000 |\n"}
+,{"stream_name":"stdout","time":485.349362729,"data":"| ED | 0.500 | 0.374 | 0.310 | 0.497 | 0.259 | 162.986 | 12 | 15 | 12 | 7 | 2 | 37 | 11 | 1.000 |\n"}
+,{"stream_name":"stdout","time":485.349366563,"data":"| TC | 0.867 | 0.867 | 0.924 | 0.744 | 0.789 | 19.228 | 39 | 0 | 0 | 40 | 2 | 1 | 19 | – |\n"}
+,{"stream_name":"stdout","time":485.349369429,"data":"| WT | 0.895 | 0.895 | 0.926 | 0.782 | 0.807 | 13.739 | 39 | 0 | 0 | 40 | 2 | 0 | 18 | – |\n"}
+,{"stream_name":"stdout","time":485.349445515,"data":"+ /usr/bin/python3 -m src.metrics.evaluate --pred-dir /kaggle/working/eval/ep100/preds --out-dir /kaggle/working/eval/ep100\n"}
+,{"stream_name":"stdout","time":582.456133926,"data":"[evaluate] scored 39 cases (failed 0) -\u003e /kaggle/working/eval/ep100\n"}
+,{"stream_name":"stdout","time":582.505818521,"data":"+ /usr/bin/python3 -m src.metrics.evaluate --pred-dir /kaggle/working/eval/ep100/preds --out-dir /kaggle/working/eval/ep100/raw --pred-key pred_raw\n"}
+,{"stream_name":"stdout","time":679.856878327,"data":"[evaluate] scored 39 cases (failed 0) -\u003e /kaggle/working/eval/ep100/raw\n"}
+,{"stream_name":"stdout","time":679.905598982,"data":"+ cp /kaggle/working/eval/ep100/preds/meta.json /kaggle/working/eval/ep100/meta.json\n"}
+,{"stream_name":"stdout","time":679.90928494,"data":"+ /usr/bin/python3 -m src.diagnose --run-dir /tmp/pkg/results/b0 --out-dir /kaggle/working/eval/ep100 --scorecard /kaggle/working/eval/ep100/scorecard.json\n"}
+,{"stream_name":"stdout","time":680.34689509,"data":"[diagnose] 17 findings -\u003e /kaggle/working/eval/ep100\n"}
+,{"stream_name":"stdout","time":680.390448782,"data":"+ cat /kaggle/working/eval/ep100/scorecard.md; head -n 12 /kaggle/working/eval/ep100/raw/scorecard.md\n"}
+,{"stream_name":"stdout","time":680.393313993,"data":"# Scorecard\n"}
+,{"stream_name":"stdout","time":680.393337609,"data":"\n"}
+,{"stream_name":"stdout","time":680.393341225,"data":"ckpt: `/tmp/pkg/results/b0/ep100.pt` (epoch 100) · pred: `pred_post` · gate: none · tta: False · scored 39 · failed 0\n"}
+,{"stream_name":"stdout","time":680.393372549,"data":"\n"}
+,{"stream_name":"stdout","time":680.393377039,"data":"| Region | Dice mean | Dice mean (GT present) | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty | empty-GT FP | TP | FN | FP | tiny GT | small det |\n"}
+,{"stream_name":"stdout","time":680.39338157,"data":"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"}
+,{"stream_name":"stdout","time":680.39338539,"data":"| ET | 0.659 | 0.623 | 0.804 | 0.673 | 0.809 | 93.194 | 30 | 7 | 2 | 20 | 6 | 9 | 18 | 0.200 |\n"}
+,{"stream_name":"stdout","time":680.393389006,"data":"| NET | 0.792 | 0.792 | 0.879 | 0.696 | 0.751 | 32.665 | 39 | 0 | 0 | 40 | 1 | 26 | 11 | 1.000 |\n"}
+,{"stream_name":"stdout","time":680.393393107,"data":"| CC | 0.451 | 0.329 | 0.223 | 0.460 | 0.289 | 170.014 | 17 | 12 | 10 | 7 | 2 | 27 | 26 | 0.750 |\n"}
+,{"stream_name":"stdout","time":680.39339698,"data":"| ED | 0.696 | 0.513 | 1.000 | 0.695 | 1.000 | 89.971 | 12 | 21 | 6 | 7 | 2 | 22 | 11 | 0.500 |\n"}
+,{"stream_name":"stdout","time":680.393400452,"data":"| TC | 0.850 | 0.850 | 0.923 | 0.726 | 0.766 | 24.453 | 39 | 0 | 0 | 40 | 2 | 2 | 19 | – |\n"}
+,{"stream_name":"stdout","time":680.393403984,"data":"| WT | 0.877 | 0.877 | 0.932 | 0.763 | 0.795 | 18.901 | 39 | 0 | 0 | 40 | 2 | 1 | 18 | – |\n"}
+,{"stream_name":"stdout","time":680.393407851,"data":"\n"}
+,{"stream_name":"stdout","time":680.393411049,"data":"## Worst 5 cases per region (by lesion-wise Dice)\n"}
+,{"stream_name":"stdout","time":680.393414277,"data":"\n"}
+,{"stream_name":"stdout","time":680.393417458,"data":"- ET: BraTS-PED-00014-000, BraTS-PED-00071-000, BraTS-PED-00078-000, BraTS-PED-00117-000, BraTS-PED-00144-000\n"}
+,{"stream_name":"stdout","time":680.393422513,"data":"- NET: BraTS-PED-00019-000, BraTS-PED-00099-000, BraTS-PED-00133-000, BraTS-PED-00035-000, BraTS-PED-00140-000\n"}
+,{"stream_name":"stdout","time":680.393429585,"data":"- CC: BraTS-PED-00023-000, BraTS-PED-00035-000, BraTS-PED-00038-000, BraTS-PED-00050-000, BraTS-PED-00060-000\n"}
+,{"stream_name":"stdout","time":680.393431922,"data":"- ED: BraTS-PED-00008-000, BraTS-PED-00099-000, BraTS-PED-00127-000, BraTS-PED-00140-000, BraTS-PED-00144-000\n"}
+,{"stream_name":"stdout","time":680.393434293,"data":"- TC: BraTS-PED-00019-000, BraTS-PED-00133-000, BraTS-PED-00035-000, BraTS-PED-00023-000, BraTS-PED-00144-000\n"}
+,{"stream_name":"stdout","time":680.393436651,"data":"- WT: BraTS-PED-00133-000, BraTS-PED-00023-000, BraTS-PED-00035-000, BraTS-PED-00185-000, BraTS-PED-00008-000\n"}
+,{"stream_name":"stdout","time":680.39343897,"data":"\n"}
+,{"stream_name":"stdout","time":680.39344108,"data":"## Conventions\n"}
+,{"stream_name":"stdout","time":680.393443304,"data":"\n"}
+,{"stream_name":"stdout","time":680.393445409,"data":"- dil_iter: 3\n"}
+,{"stream_name":"stdout","time":680.393447588,"data":"- dil_structure: generate_binary_structure(3,2)\n"}
+,{"stream_name":"stdout","time":680.39344989,"data":"- connectivity: 26\n"}
+,{"stream_name":"stdout","time":680.39345213,"data":"- min_vol_mm3: 50.0\n"}
+,{"stream_name":"stdout","time":680.393454318,"data":"- min_vol_rule: GT lesions with vol_mm3 \u003c= 50 dropped\n"}
+,{"stream_name":"stdout","time":680.393456966,"data":"- nsd_tol_mm: 1.0\n"}
+,{"stream_name":"stdout","time":680.39345941,"data":"- hd95_penalty: 374.0\n"}
+,{"stream_name":"stdout","time":680.393474534,"data":"- both_empty: dice=1, nsd=1, hd95=0\n"}
+,{"stream_name":"stdout","time":680.393478614,"data":"- empty_gt_with_pred: dice=0, nsd=0, hd95=374\n"}
+,{"stream_name":"stdout","time":680.393482515,"data":"- score: sum(lesion dice) / (n_gt_kept + n_fp)\n"}
+,{"stream_name":"stdout","time":680.39348764,"data":"- source: BraTS-2023-Metrics metrics.py PED; 2025 unconfirmed\n"}
+,{"stream_name":"stdout","time":680.394715119,"data":"# Scorecard\n"}
+,{"stream_name":"stdout","time":680.394732738,"data":"\n"}
+,{"stream_name":"stdout","time":680.394737391,"data":"ckpt: `/tmp/pkg/results/b0/ep100.pt` (epoch 100) · pred: `pred_raw` · gate: none · tta: False · scored 39 · failed 0\n"}
+,{"stream_name":"stdout","time":680.394742914,"data":"\n"}
+,{"stream_name":"stdout","time":680.394748183,"data":"| Region | Dice mean | Dice mean (GT present) | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty | empty-GT FP | TP | FN | FP | tiny GT | small det |\n"}
+,{"stream_name":"stdout","time":680.394768234,"data":"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"}
+,{"stream_name":"stdout","time":680.394771714,"data":"| ET | 0.506 | 0.525 | 0.651 | 0.533 | 0.709 | 135.320 | 30 | 4 | 5 | 25 | 1 | 51 | 18 | 1.000 |\n"}
+,{"stream_name":"stdout","time":680.394775109,"data":"| NET | 0.792 | 0.792 | 0.879 | 0.695 | 0.758 | 32.664 | 39 | 0 | 0 | 40 | 1 | 26 | 11 | 1.000 |\n"}
+,{"stream_name":"stdout","time":680.394778671,"data":"| CC | 0.334 | 0.237 | 0.000 | 0.349 | 0.000 | 209.721 | 17 | 9 | 13 | 8 | 1 | 67 | 26 | 1.000 |\n"}
+,{"stream_name":"stdout","time":680.394787727,"data":"| ED | 0.592 | 0.423 | 1.000 | 0.592 | 1.000 | 132.100 | 12 | 18 | 9 | 7 | 2 | 48 | 11 | 0.500 |\n"}
+,{"stream_name":"stdout","time":680.39479033,"data":"| TC | 0.849 | 0.849 | 0.922 | 0.725 | 0.766 | 24.448 | 39 | 0 | 0 | 40 | 2 | 2 | 19 | – |\n"}
+,{"stream_name":"stdout","time":680.394792699,"data":"| WT | 0.877 | 0.877 | 0.932 | 0.763 | 0.795 | 18.901 | 39 | 0 | 0 | 40 | 2 | 1 | 18 | – |\n"}
+,{"stream_name":"stdout","time":680.394938335,"data":"+ cd /kaggle/working/eval \u0026\u0026 tar czf /kaggle/working/eval_small.tgz --exclude=preds . \u0026\u0026 ls -la /kaggle/working/eval_small.tgz\n"}
+,{"stream_name":"stdout","time":680.414463795,"data":"-rw-r--r-- 1 root root 69369 Dec 22 00:56 /kaggle/working/eval_small.tgz\n"}
+,{"stream_name":"stdout","time":680.414481455,"data":"EVAL_DONE\n"}
+,{"stream_name":"stderr","time":682.50034201,"data":"/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\\|'\n"}
+,{"stream_name":"stderr","time":682.5003698,"data":"  cells[i][c] = re.sub('\\\\\\\\\\|', '|', cell)\n"}
+,{"stream_name":"stderr","time":682.737466224,"data":"/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\\_'\n"}
+,{"stream_name":"stderr","time":682.737504989,"data":"  text = re.sub(r'_', '\\_', text) # Escape underscores in display text\n"}
+,{"stream_name":"stderr","time":683.545592784,"data":"[NbConvertApp] Converting notebook __script__.ipynb to html\n"}
+,{"stream_name":"stderr","time":684.495937849,"data":"[NbConvertApp] Writing 294457 bytes to __results__.html\n"}
+]

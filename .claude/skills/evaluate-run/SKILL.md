@@ -77,13 +77,19 @@ $PY -m src.metrics.evaluate --pred-dir $OUT/preds_nogate --out-dir $OUT/nogate
 cp $OUT/preds/meta.json $OUT/meta.json
 ```
 
-Cache v2 scoring note: scores use the cleaned cache label. Under the repo scorer (min lesion 50 mm3) the 32 mm3 air block in 00116 is dropped as tiny, so cache-space and raw-GT scores match. A gap exists only if the 2025 official scorer keeps lesions under 50 mm3 (unconfirmed; see the 2026-12-13 scorer item).
+`evaluate.py` writes two scorecards (D-016, `src/models/CONTEXT.md` §1): `scorecard.{json,md}` = strict (BraTS 2026
+PED, the development objective, has its own "Where it fails" section) and `scorecard_brats2025.{json,md}` = BraTS
+2025 PED (leaderboard comparison only). Label every quoted number with its scorecard.
+
+Cache v2 scoring note: scores use the cleaned cache label. The 32 mm3 air block in 00116 is counted by both
+scorecards (2025 drops only GT lesions <= 10 mm3; strict drops none), so 00116 cache-space and raw-GT scores can
+differ.
 
 ## 6. Diagnose
 
 ```bash
 $PY -m src.diagnose --run-dir $LOGS --out-dir $OUT \
-    --scorecard $OUT/scorecard.json --scorecard-nogate $OUT/nogate/scorecard.json
+    --scorecard $OUT/scorecard_brats2025.json --scorecard-nogate $OUT/nogate/scorecard_brats2025.json
 ```
 
 ## 7. Critic
@@ -99,7 +105,7 @@ finding blocks the report: fix or explain it first.
 - `n_failed`, `ckpt_epoch`, gated vs ungated delta per region.
 - Paths to `$OUT/*`. Offer to have `scribe` update `docs/PROGRESS.md`.
 
-Rules: quote no number that is not in `scorecard.json`, `findings.json`, or the logs.
+Rules: quote no number that is not in `scorecard.json`, `scorecard_brats2025.json`, `findings.json`, or the logs.
 Commit only the small outputs (scorecard, diagnosis, findings, meta, label_audit);
 `preds*/` are gitignored.
 

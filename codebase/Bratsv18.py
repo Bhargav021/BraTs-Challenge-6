@@ -259,15 +259,19 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import Dataset, DataLoader
 from torch.amp import autocast, GradScaler
 from scipy import ndimage
-from scipy.ndimage import distance_transform_edt, binary_erosion
 from scipy.spatial import cKDTree
 from sklearn.model_selection import train_test_split
 from tqdm import tqdm
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Official scorer lives in Evals/src/metrics; `src` is a namespace package, so both src/ dirs merge.
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Evals"))
+from src.data import cc_bank
 from src.data.preprocess import MODS, grad_mag, load_case, normalize
+from src.metrics.evaluate import checkpoint_score, instance_scores
 from src.models.plain_unet import PlainUNet
+from src.models.resenc_unet import ENCODER, ResEncUNet, load_encoder
 
 try:
     import psutil; _HAS_PSUTIL = True
@@ -428,13 +432,15 @@ class _ShardSampler(torch.utils.data.Sampler):
     """Fixed case shard per rank, reshuffled each epoch. Each rank's RAM cache then holds only its own cases
     (two caches of all 220 cases would not fit Kaggle's 29 GB). Padded so every rank runs the same batch count."""
 
-    def __init__(self, n_cases, pps, rank, world, seed=0):
+    def __init__(self, n_cases, pps, rank, world, seed=0, weights=None):
         if n_cases < world:   # an empty shard would leave the other ranks alone in the gradient all-reduce
             raise ValueError(f"{n_cases} train cases cannot be sharded over {world} ranks")
         cases = list(range(rank, n_cases, world))
         cases += cases[: -(-n_cases // world) - len(cases)]
         self.idx = [c * pps + k for c in cases for k in range(pps)]
         self.seed, self.epoch = seed, 0
+        self.cases, self.pps = cases, pps
+        self.w = None if weights is None else torch.tensor([weights[c] for c in cases], dtype=torch.double)
 
     def set_epoch(self, epoch):
         self.epoch = epoch
@@ -444,6 +450,11 @@ class _ShardSampler(torch.utils.data.Sampler):
 
     def __iter__(self):
         g = torch.Generator().manual_seed(self.seed + self.epoch)
+        if self.w is not None:   # S probe: systematic sampling, each case within one patch of its weighted share
+            n = len(self.idx)
+            at = (torch.arange(n, dtype=torch.double) + torch.rand(1, generator=g, dtype=torch.double)) / n * self.w.sum()
+            pick = torch.searchsorted(self.w.cumsum(0), at, right=True).clamp_max(len(self.cases) - 1)
+            return iter([self.cases[pick[i]] * self.pps for i in torch.randperm(n, generator=g).tolist()])
         return iter([self.idx[i] for i in torch.randperm(len(self.idx), generator=g).tolist()])
 
 
@@ -620,6 +631,12 @@ RARE_OVERSAMPLE_BOOST   = 2.0    # rare-region patches counted 2x for sampling
 REGION_THRESHOLDS  = dict(WT=0.5, TC=0.45, ET=0.4, c1=0.4, c2=0.5, c4=0.4)
 # Min component size (BraTS lesion-wise eval already drops <50 voxels)
 MIN_COMPONENT_VOXELS = 50
+# b0 post-processing, tuned on B0 ep095 train pred_raw under the D-018 checkpoint score (D-019, Evals/src/pp_tune.py;
+# val +0.0167, 5-fold val CV +0.018). B0 as trained used WT 50, PP_COMP_MIN {2: 0, 1: 50, 3: 50, 4: 50}.
+PP_WT_MIN = 200                             # b0 WT filter: whole-tumour components under this size deleted
+PP_COMP_MIN = {2: 100, 1: 100, 3: 50, 4: 400}  # components under this size take their most common touching tumour label
+PP_VOL_MIN = {1: 0, 3: 0, 4: 0}             # class total under this size: every component of it is relabelled
+PP_FALLBACK = {1: 2, 3: 2, 4: 0}            # volume rule, component with no tumour neighbour: ET/CC -> NET, ED -> bg
 # WT-conditional: c1/ET/c4 predictions outside WT mask are removed
 WT_CONDITIONAL_GATING = True
 
@@ -658,9 +675,23 @@ LR_MIN_FACTOR = 0.05
 # ── recipe: v18 (default, unchanged) or b0 = plain nnU-Net baseline (D-014) ────────────────────────────────────────
 RECIPE = "v18"
 B0_INIT_FILTERS = 32   # nnU-Net base features (32 -> 320)
-B0_RECIPE = dict(      # nnUNetTrainer: SGD lr 1e-2, grad clip 12; its 0.33 FG oversampling at batch 2 rounds to 1 of 2 patches
+B0_RECIPE = dict(      # nnUNetTrainer: SGD lr 1e-2, grad clip 12; FG oversampling 0.5 = Bernoulli per patch (batch 1 per rank)
     INITIAL_LR=1e-2, GRAD_CLIP=12.0, FG_OVERSAMPLE_FRACTION=0.5, LR_PLATEAU_THRESHOLD=10 ** 9,
-    WT_LOSS_WEIGHT=0.0, WT_CONDITIONAL_GATING=False)   # plain nnU-Net: the WT head is untrained and never gates
+    WT_LOSS_WEIGHT=0.0, WT_CONDITIONAL_GATING=False,   # plain nnU-Net: the WT head is untrained and never gates
+    SCORE_DEF="d018_strict_f1ckpt_gdice_gnsd+pp_d019")  # b0 full-val scores also depend on the D-019 post-processing
+
+
+# ── probe switches on top of b0 (docs/PROBE-PROTOCOL.md); all off = B0 ──────────────────────────────────────────────
+SEED = None              # None: unseeded, as B0 was trained
+NAMING = False           # B: extra loss that names the tissue inside the tumour, tissues and patients weighted equally
+CC_BANK, CC_P = None, 0.3   # C: cysts of other train patients (src/data/cc_bank.py), pasted into this share of train patches
+ABSENT_DICE = False      # L: soft-Dice epsilon of a class absent from the patch = tumour voxels, not 1e-5 (arXiv 2207.09521)
+PRESENCE_HEAD = False    # P: linear ET/CC/ED presence head on the pooled bottleneck, unweighted BCE (stays calibrated for N1)
+PRESENCE_CLASSES = (1, 3, 4)   # NET is in 219 of 220 train cases: nothing to learn
+PRESENCE_MIN_VOX = 10    # same speck rule as the D-018 checkpoint F1
+NO_AUG = False           # G5 memorisation probe: no mirror, affine or intensity augmentation
+ARCH = "plain"           # E (PROBE-PROTOCOL-3): resencl = nnU-Net ResEnc-L instead of PlainUNet
+ENCODER_INIT = False     # E: the run started from the pretrained encoder -> two-phase warm-up; kept through a resume
 
 
 def apply_recipe(name):
@@ -673,9 +704,28 @@ def apply_recipe(name):
         globals().update(B0_RECIPE)
 
 
+def apply_arch(name):
+    """Set the b0 network (after apply_recipe). Checkpoints without an `arch` flag are plain."""
+    global ARCH
+    if name not in ("plain", "resencl") or (name == "resencl" and RECIPE != "b0"):
+        raise ValueError(f"--arch must be plain or resencl (recipe b0 only), got {name!r} with recipe {RECIPE!r}")
+    ARCH = name
+
+
 def poly_lr(ep, total):
     """nnU-Net PolyLRScheduler factor (1 - ep/total)^0.9; 0 past the end."""
     return max(0.0, 1.0 - ep / total) ** 0.9
+
+
+def encoder_warmup(total):
+    """Epochs W of each warm-up phase of a pretrained encoder (0 without one): 1..W decoder only, W+1..2W whole network."""
+    return round(0.1 * total) if ENCODER_INIT else 0
+
+
+def b0_lr(ep, total):
+    """LR factor of the 0-based epoch: poly, after two linear rises to the peak when the encoder is pretrained."""
+    w = encoder_warmup(total)
+    return (ep % w + 1) / w if ep < 2 * w else poly_lr(ep - 2 * w, total - 2 * w)
 
 
 def check_skip_rate(n_bad, n_batches, frac=0.05):
@@ -693,6 +743,7 @@ MIN_WT_RECALL_TO_SAVE = 0.6
 # exactly zero") rather than a demanding target, so this doesn't block legitimate early
 # checkpoints; raise it later once a working baseline exists and floor_ok is trusted.
 MIN_C1_DICE_TO_SAVE = 0.0
+SCORE_DEF = "d018_strict_f1ckpt_gdice_gnsd"  # v18; b0 overrides it in B0_RECIPE. Bump when combined_score or the recipe's post-processing changes; resume drops older bests
 HD95_EVAL_INTERVAL = 5; HD95_EVAL_N_CASES = 0; HD95_SLIDING_OVERLAP = 0.5
 ENTROPY_THRESHOLD = 0.5
 PROB_MAP_INTERVAL = 5; PROB_MAP_NUM_CASES = 3
@@ -1020,7 +1071,13 @@ class ImprovedBraTSDataset(Dataset):
         self.files=files; self.psize=patch_size; self.pps=patches_per_scan
         self.is_train=is_training
         # spawn DataLoader workers re-import this module, where recipe globals are back at their v18 defaults
-        self.recipe, self.fg_frac = RECIPE, FG_OVERSAMPLE_FRACTION
+        self.recipe, self.fg_frac, self.no_aug = RECIPE, FG_OVERSAMPLE_FRACTION, NO_AUG
+        self.cc_bank = torch.load(CC_BANK, weights_only=False) if CC_BANK and is_training else None
+        if self.cc_bank is not None:
+            ids = {os.path.splitext(os.path.basename(p))[0] for p in files}
+            if extra := [d["id"] for d in self.cc_bank if d["id"] not in ids]:
+                raise ValueError(f"cc_bank donors outside the train split: {extra[:5]}")
+            print(f"  [C] {len(self.cc_bank)} cyst donors, pasted into {CC_P:.0%} of the patches")
         self.num_workers = max(0, int(num_workers))
         self.max_bytes=int(_safe_cache_limit(max_cache_gb, num_workers=num_workers)*1024**3)
         self.epoch=0; self.strat={}; self.aug=IntensityAugmentation(0.3)
@@ -1097,7 +1154,7 @@ class ImprovedBraTSDataset(Dataset):
             return img16, lbl8
         except self._fatal_errors:
             raise
-        except Exception as e: print(f"[load err] {path}: {e}"); return None
+        except Exception as e: print(f"[load err] {path}: {e}", file=sys.stderr, flush=True); return None   # stderr: ranks > 0 have no stdout
     def _post(self, ip, path, train):
         return self.aug(ip) if train else ip
     def volume(self, path):
@@ -1196,6 +1253,8 @@ class ImprovedBraTSDataset(Dataset):
             self._c4h.append(int((patch_lbl == CC_LABEL).sum().item()))
         return self._ext(img, lbl, d0, h0, w0)
     def _aug(self, img, lbl):
+        if self.no_aug:
+            return img, lbl
         for id_,ld_ in [(1,0),(2,1),(3,2)]:
             if torch.rand(1)>0.5: img=torch.flip(img,[id_]); lbl=torch.flip(lbl,[ld_])
         return img,lbl
@@ -1209,6 +1268,10 @@ class ImprovedBraTSDataset(Dataset):
             if self.is_train:
                 ip,lp=self._sample(img,lbl,key=path); ip,lp=self._aug(ip,lp)
                 ip=self._post(ip.float(),path,True); lp=lp.long()
+                if self.cc_bank and torch.rand(1) < CC_P:
+                    own = os.path.splitext(os.path.basename(path))[0]
+                    donors = [d for d in self.cc_bank if d["id"] != own]
+                    ip, lp = cc_bank.transplant(ip, lp, donors[torch.randint(0, len(donors), (1,)).item()])
             else:
                 D,H,W=lbl.shape; pd,ph,pw=self.psize
                 md, mh, mw = max(0, D - pd), max(0, H - ph), max(0, W - pw)
@@ -1236,8 +1299,18 @@ class ImprovedBraTSDataset(Dataset):
         except self._fatal_errors:
             raise
         except Exception as e:
-            print(f"[getitem err]: {e}")
+            print(f"[getitem err]: {e}", file=sys.stderr, flush=True)
             return torch.zeros(n_ch,*self.psize),torch.zeros(self.psize,dtype=torch.long)
+
+
+def _patch_val_files(val_f, args):
+    """Cases of the in-training patch validation (log use): --patch-val-ids, else the first --patch-val-cases, else all."""
+    if ids := getattr(args, "patch_val_ids", None):
+        keep = [p for p in val_f if os.path.splitext(os.path.basename(p))[0] in ids.split(",")]
+        if len(keep) != len(ids.split(",")):
+            raise ValueError(f"--patch-val-ids {ids}: not all in the val split")
+        return keep
+    return val_f[:getattr(args, "patch_val_cases", None)]
 
 
 class CacheV2Dataset(ImprovedBraTSDataset):
@@ -1684,11 +1757,12 @@ class _NullProto(nn.Module):
 
 
 def build_model(f=None):
-    """The network for the current recipe: UNet3D (v18) or PlainUNet (b0, nnU-Net) with UNet3D's trainer attributes."""
+    """The network for the current recipe: UNet3D (v18) or PlainUNet / ResEncUNet (b0) with UNet3D's trainer attributes."""
     if RECIPE != "b0":
         return UNet3D(in_ch=IN_CHANNELS, f=INIT_FILTERS if f is None else f, use_sigmoid=USE_SIGMOID_HEADS,
                       use_et_branch=USE_ET_BRANCH, grad_idx=GRAD_IDX)
-    m = PlainUNet(IN_CHANNELS, B0_INIT_FILTERS if f is None else f, PATCH_SIZE, GRAD_IDX, NUM_CLASSES)
+    m = ResEncUNet(IN_CHANNELS, NUM_CLASSES) if ARCH == "resencl" else PlainUNet(
+        IN_CHANNELS, B0_INIT_FILTERS if f is None else f, PATCH_SIZE, GRAD_IDX, NUM_CLASSES, presence=PRESENCE_HEAD)
     m.proto, m.et_branch, m.cascade_head, m.use_sigmoid, m.training_stage = _NullProto(0), None, None, True, 2
     return m
 
@@ -1809,7 +1883,7 @@ class DualHeadSegLoss(nn.Module):
         target : (B, D, H, W) long
         """
         wt_logit, cls_out = outputs
-        wt_part = self._wt_loss(wt_logit, target)
+        wt_part = self._wt_loss(wt_logit, target)   # kept at weight 0 under b0: DDP needs wt_head in the graph
         if isinstance(cls_out, (list, tuple)):
             cls_part = self._cls_loss_deep_sup(list(cls_out), target)
         else:
@@ -1817,21 +1891,37 @@ class DualHeadSegLoss(nn.Module):
         return WT_LOSS_WEIGHT * wt_part + CLS_LOSS_WEIGHT * cls_part
 
 
-def soft_dice_loss(logits, target, smooth=1e-5):
+def soft_dice_loss(logits, target, smooth=1e-5, absent_dice=False):
     """nnU-Net MemoryEfficientSoftDiceLoss (batch_dice False, do_bg False) as a loss in [0, 1]: 1 - mean over samples and
-    foreground classes of (2I + s) / (P + G + s). A class absent from target and prediction scores 1."""
+    foreground classes of (2I + s) / (P + G + s). A class absent from target and prediction scores 1.
+    absent_dice (L probe): for a class with no target voxel s = T, the sample's tumour voxels, so its loss is P / (P + T)
+    with a usable gradient (s = 1e-5 leaves ~1e-10). Present classes keep s = smooth."""
     p = F.softmax(logits.float(), 1)[:, 1:]
     g = F.one_hot(target.long(), NUM_CLASSES).movedim(-1, 1)[:, 1:].float()
     dims = tuple(range(2, p.ndim))
-    dc = (2 * (p * g).sum(dims) + smooth) / (p.sum(dims) + g.sum(dims) + smooth).clamp_min(1e-8)
+    gs = g.sum(dims)
+    s = torch.where(gs == 0, gs.sum(1, keepdim=True).clamp_min(1), smooth) if absent_dice else smooth
+    dc = (2 * (p * g).sum(dims) + s) / (p.sum(dims) + gs + s).clamp_min(1e-8)
     return 1 - dc.mean()
+
+
+def naming_loss(logits, target):
+    """B (PROBE-PROTOCOL-2): cross-entropy of p(tissue | tumour). The 5-class softmax is p(tumour) * p(tissue | tumour), so the
+    softmax over the four tissue logits is that conditional and needs no new layer. Mean over the voxels of a tissue, then
+    over the tissues with more than PRESENCE_MIN_VOX voxels in the patch, then over patches (patients)."""
+    lp, out = F.log_softmax(logits[:, 1:].float(), 1), []
+    for l, t in zip(lp, target):
+        ce = [-l[k - 1][m].mean() for k in range(1, NUM_CLASSES) if (m := t == k).sum() > PRESENCE_MIN_VOX]
+        out.append(torch.stack(ce).mean() if ce else l.sum() * 0.)
+    return torch.stack(out).mean()
 
 
 class NnUNetLoss(DualHeadSegLoss):
     """b0: nnU-Net DC_and_CE (unweighted CE + soft Dice), deep supervision weights 1/2^i with targets downsampled by
     nearest neighbour. The WT part stays for the (wt, cls) contract; WT_LOSS_WEIGHT is 0 in b0."""
     def _cls_loss_one_scale(self, logits, target):
-        return F.cross_entropy(logits.float(), target.long()) + soft_dice_loss(logits, target)
+        loss = F.cross_entropy(logits.float(), target.long()) + soft_dice_loss(logits, target, absent_dice=ABSENT_DICE)
+        return loss + naming_loss(logits, target) if NAMING else loss
 
     def _cls_loss_deep_sup(self, logits_list, target):
         w = [0.5 ** i for i in range(len(logits_list))]
@@ -1841,6 +1931,47 @@ class NnUNetLoss(DualHeadSegLoss):
                 F.interpolate(target[:, None].float(), size=lg.shape[2:], mode="nearest-exact")[:, 0].long()
             total = total + wi * self._cls_loss_one_scale(lg, t)
         return total / sum(w)
+
+
+def presence_target(target):
+    """(B, 3) float: does the patch hold more than PRESENCE_MIN_VOX voxels of ET, CC, ED."""
+    return torch.stack([((target == c).flatten(1).sum(1) > PRESENCE_MIN_VOX).float() for c in PRESENCE_CLASSES], 1)
+
+
+def centre_patch(img, mask, size):
+    """The `size` patch of img (C, D, H, W) centred on the mean position of mask (volume centre if empty), clamped
+    inside the volume and zero-padded if smaller: the view the presence head and the feature probes score."""
+    pad = [x for n, p in zip(reversed(mask.shape), reversed(size)) for x in (max(0, p - n) // 2, max(0, p - n) - max(0, p - n) // 2)]
+    img, mask = F.pad(img, pad), F.pad(mask, pad)
+    c = torch.nonzero(mask).float().mean(0).round().int().tolist() if mask.any() else [n // 2 for n in mask.shape]
+    lo = [min(max(0, ci - p // 2), n - p) for ci, p, n in zip(c, size, mask.shape)]
+    return img[(slice(None), *(slice(a, a + p) for a, p in zip(lo, size)))]
+
+
+def hard_case_weights(files, path, weight):
+    """Sampling weight per train file: `weight` for the ids under "hard_cases" in the JSON at path, else 1."""
+    with open(path, encoding="utf-8") as f:
+        hard = set(_json.load(f)["hard_cases"])
+    ids = [os.path.splitext(os.path.basename(p))[0] for p in files]
+    if extra := sorted(hard - set(ids)):
+        raise ValueError(f"hard cases not in the train split: {extra[:5]}")
+    return [float(weight) if i in hard else 1.0 for i in ids]
+
+
+def init_from(model, path):
+    """Weights of a snapshot, nothing else (fresh optimizer, schedule, epoch 1). Only the presence head may be new."""
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    _check_resume_spec(ck.get("flags"))
+    miss, unexp = model.load_state_dict(ck["model"], strict=False)
+    if bad := [k for k in miss if not k.startswith("pres.")] + list(unexp):
+        raise RuntimeError(f"--init-from {path}: state_dict mismatch {bad}")
+    print(f"  [INIT] weights from {path} (epoch {ck.get('epoch')}), new: {miss}")
+
+
+def seed_everything(seed, rank=0):
+    """Seed every RNG the run draws from; ranks get different streams (DataLoader workers derive theirs from torch)."""
+    s = 1000 * seed + rank
+    random.seed(s); np.random.seed(s); torch.manual_seed(s)
 
 
 # ── Back-compat aliases ───────────────────────────────────────────────────────
@@ -1880,24 +2011,6 @@ def et_branch_loss(et_logit, target):
 # ══════════════════════════════════════════════════════════════════════════════
 OFFICIAL_REGIONS = ('WT', 'TC', 'ET', 'NET', 'CC', 'ED')
 _REGION_TO_LEGACY = {'ET': 'c1', 'NET': 'c2', 'CC': 'c3', 'ED': 'c4'}
-
-def compute_hd95(pb, gb, spacing=DEFAULT_VOXEL_SPACING):
-    pb = np.asarray(pb, dtype=bool)
-    gb = np.asarray(gb, dtype=bool)
-    if not pb.any() and not gb.any():
-        return 0.0
-    if not pb.any() or not gb.any():
-        return np.nan
-    st = ndimage.generate_binary_structure(3, 1)
-    ps = pb & ~binary_erosion(pb, structure=st)
-    if not ps.any():
-        ps = pb
-    gs = gb & ~binary_erosion(gb, structure=st)
-    if not gs.any():
-        gs = gb
-    d1 = distance_transform_edt(~gb, sampling=spacing)[ps]
-    d2 = distance_transform_edt(~pb, sampling=spacing)[gs]
-    return float(np.percentile(np.concatenate([d1, d2]), 95))
 
 def _gaussian_kernel_3d(patch_size, sigma_scale=0.125):
     """[V12-4] 3-D Gaussian importance map for sliding-window inference."""
@@ -1961,24 +2074,45 @@ def morph_open(mask):
     r=ndimage.binary_opening(arr,structure=st,iterations=1)
     return torch.from_numpy(r.astype(arr.dtype)).to(mask.device) if isinstance(mask,torch.Tensor) else r
 
-def merge_small_subclass(p, min_vox=MIN_COMPONENT_VOXELS):
-    """b0: relabel every ET/CC/ED component under min_vox voxels to the most common other tumour label touching it.
-    The lesion-wise metric scores each stray speck as a lesion. WT is unchanged."""
-    a = _to_np(p).copy()
+def _relabel_to_neighbour(a, comp, sl, k, st, fallback=None):
+    """Give component `comp` (inside box `sl` of label map `a`) the most common tumour label touching it (not k).
+    No tumour neighbour: `fallback` if given, else unchanged. Ties go to the lower label (bincount argmax)."""
+    ring = a[sl][ndimage.binary_dilation(comp, st) & ~comp]
+    ring = ring[(ring > 0) & (ring != k)]
+    if ring.size:
+        a[sl][comp] = np.bincount(ring).argmax()
+    elif fallback is not None:
+        a[sl][comp] = fallback
+
+
+def postprocess_labels(a, comp_min=None, vol_min=None, fallback=None):
+    """b0 label rule after the WT filter (numpy in, numpy out; the tuner calls this exact function, D-019).
+    1. Per class in comp_min order (NET, ET, CC, ED): components under comp_min[c] voxels with a tumour neighbour take
+       its most common label. 2. Per class in vol_min: if the class total is under vol_min[c] voxels, every component
+       of it takes its neighbour label (no neighbour: fallback[c]). Defaults = the module constants."""
+    comp_min = PP_COMP_MIN if comp_min is None else comp_min
+    vol_min = PP_VOL_MIN if vol_min is None else vol_min
+    fallback = PP_FALLBACK if fallback is None else fallback
+    a = a.copy()
     st = ndimage.generate_binary_structure(3, 3)
-    for k in (ET_LABEL, CC_LABEL, ED_LABEL):
+    for k, t in comp_min.items():
+        if t <= 0:
+            continue
         lb, _ = ndimage.label(a == k, structure=st)
         sizes = np.bincount(lb.ravel())
         for i, sl in enumerate(ndimage.find_objects(lb), 1):
-            if sl is None or sizes[i] >= min_vox:
-                continue
-            sl = tuple(slice(max(0, s.start - 1), s.stop + 1) for s in sl)
-            comp = lb[sl] == i
-            ring = a[sl][ndimage.binary_dilation(comp, st) & ~comp]
-            ring = ring[(ring > 0) & (ring != k)]
-            if ring.size:   # always, after the WT filter: an untouched speck would be a WT component under min_vox
-                a[sl][comp] = np.bincount(ring).argmax()
-    return torch.from_numpy(a).to(p.device) if isinstance(p, torch.Tensor) else a
+            if sl is not None and sizes[i] < t:
+                sl = tuple(slice(max(0, x.start - 1), x.stop + 1) for x in sl)
+                _relabel_to_neighbour(a, lb[sl] == i, sl, k, st)
+    for k, v in vol_min.items():
+        if v <= 0 or not 0 < (a == k).sum() < v:
+            continue
+        lb, _ = ndimage.label(a == k, structure=st)
+        for i, sl in enumerate(ndimage.find_objects(lb), 1):
+            if sl is not None:
+                sl = tuple(slice(max(0, x.start - 1), x.stop + 1) for x in sl)
+                _relabel_to_neighbour(a, lb[sl] == i, sl, k, st, fallback.get(k, 0))
+    return a
 
 
 def confusion_counts(pred, gt):
@@ -2056,6 +2190,11 @@ def affine_aug(x, y, p_rot=0.2, p_scale=0.2, max_rot=math.pi / 6, scale=(0.7, 1.
     return _warp(x, y, A) if hit else (x, y)
 
 
+def train_batch_aug(x, y):
+    """b0 GPU batch: intensity then affine aug (NO_AUG: only drop the head-mask channel)."""
+    return (x[:, :-1], y) if NO_AUG else affine_aug(batch_intensity_aug(x), y)
+
+
 @torch.no_grad()
 def postprocess(logits, use_sigmoid=True, already_probs=False):
     """
@@ -2075,7 +2214,7 @@ def postprocess(logits, use_sigmoid=True, already_probs=False):
         fp = {}
         wt_mask = (p > 0)
         if wt_mask.any():
-            wt_clean = remove_small(wt_mask, MIN_COMPONENT_VOXELS, conn=3)
+            wt_clean = remove_small(wt_mask, PP_WT_MIN if RECIPE == "b0" else MIN_COMPONENT_VOXELS, conn=3)
             wt_removed = wt_mask & ~wt_clean
             if wt_removed.any():
                 for cls in range(1, NUM_CLASSES):
@@ -2084,28 +2223,10 @@ def postprocess(logits, use_sigmoid=True, already_probs=False):
                         fp[f'c{cls}'] = cnt
                 p[wt_removed] = 0
         if RECIPE == "b0":
-            p = merge_small_subclass(p)
+            p = torch.from_numpy(postprocess_labels(p.cpu().numpy())).to(p.device)
         out.append(p)
         fps.append(fp)
     return torch.stack(out), fps
-
-def compute_nsd(pb, gb, tol=NSD_TOLERANCE_MM, spacing=DEFAULT_VOXEL_SPACING):
-    pb = np.asarray(pb, dtype=bool)
-    gb = np.asarray(gb, dtype=bool)
-    if not pb.any() and not gb.any():
-        return 1.0
-    if not pb.any() or not gb.any():
-        return 0.0
-    st = ndimage.generate_binary_structure(3, 1)
-    ps = pb & ~binary_erosion(pb, structure=st)
-    if not ps.any():
-        ps = pb
-    gs = gb & ~binary_erosion(gb, structure=st)
-    if not gs.any():
-        gs = gb
-    gd = distance_transform_edt(~gb, sampling=spacing)
-    pd_ = distance_transform_edt(~pb, sampling=spacing)
-    return float(((gd[ps] <= tol).sum() + (pd_[gs] <= tol).sum()) / max(1, int(ps.sum() + gs.sum())))
 
 def brier(p, l): return float(np.mean((p - l.astype(np.float32)) ** 2))
 def ece_fn(p, l, nb=ECE_N_BINS):
@@ -2121,82 +2242,23 @@ def ece_fn(p, l, nb=ECE_N_BINS):
     return float(e)
 
 def _eval_region_lesion_wise(pred_mask, gt_mask, spacing=DEFAULT_VOXEL_SPACING, tol=NSD_TOLERANCE_MM):
+    """Strict (D-016, BraTS 2026 PED) metrics from src/metrics/evaluate.py: instance F1 and global Dice/NSD/HD95.
+    -1.0 = not scored (both empty: Panoptica NaN), skipped in means. Voxel Dice/recall/precision stay proxies."""
     pred_mask = np.asarray(pred_mask, dtype=bool)
     gt_mask = np.asarray(gt_mask, dtype=bool)
-    st = ndimage.generate_binary_structure(3, 3)
-    gl, ng = ndimage.label(gt_mask, structure=st)
-    pl, np_ = ndimage.label(pred_mask, structure=st)
+    s = instance_scores(gt_mask, pred_mask, spacing=spacing, nsd_tol_mm=tol)
     size_dice = {'small': [], 'med': [], 'large': []}
-
-    if ng == 0 and np_ == 0:
-        return {
-            'lesion_dice': -1.0, 'lesion_nsd': -1.0, 'lesion_recall': -1.0,
-            'fp_components': 0, 'voxel_dice': -1.0, 'voxel_recall': -1.0,
-            'voxel_precision': -1.0, 'size_dice': size_dice,
-        }
-    if ng == 0 and np_ > 0:
-        return {
-            'lesion_dice': 0.0, 'lesion_nsd': 0.0, 'lesion_recall': -1.0,
-            'fp_components': int(np_), 'voxel_dice': 0.0, 'voxel_recall': -1.0,
-            'voxel_precision': 0.0, 'size_dice': size_dice,
-        }
-
-    inter = float((pred_mask & gt_mask).sum())
-    psum = float(pred_mask.sum())
-    gsum = float(gt_mask.sum())
-    voxel_dice = (2.0 * inter) / (psum + gsum)
-    voxel_recall = inter / gsum
-    voxel_precision = (inter / psum) if psum > 0.0 else 0.0
-
-    D, H, W = gt_mask.shape
-    pad_z = int(math.ceil(tol / max(1e-6, spacing[0]))) + 2
-    pad_y = int(math.ceil(tol / max(1e-6, spacing[1]))) + 2
-    pad_x = int(math.ceil(tol / max(1e-6, spacing[2]))) + 2
-    gl_slices = ndimage.find_objects(gl)
-    pl_slices = ndimage.find_objects(pl) if np_ > 0 else []
-
-    per_gt_dice = []
-    per_gt_nsd = []
-    tp_g = 0
-    for gid in range(1, ng + 1):
-        gc_sl = gl_slices[gid - 1]
-        gc_sub = (gl[gc_sl] == gid)
-        sz = int(gc_sub.sum())
-        matched_pids = set(np.unique(pl[gc_sl][gc_sub]).tolist()) - {0}
-        if not matched_pids:
-            ld_g = 0.0
-            lnsd_g = 0.0
-        else:
-            tp_g += 1
-            z0 = min(gc_sl[0].start, *(pl_slices[pid - 1][0].start for pid in matched_pids))
-            z1 = max(gc_sl[0].stop,  *(pl_slices[pid - 1][0].stop  for pid in matched_pids))
-            y0 = min(gc_sl[1].start, *(pl_slices[pid - 1][1].start for pid in matched_pids))
-            y1 = max(gc_sl[1].stop,  *(pl_slices[pid - 1][1].stop  for pid in matched_pids))
-            x0 = min(gc_sl[2].start, *(pl_slices[pid - 1][2].start for pid in matched_pids))
-            x1 = max(gc_sl[2].stop,  *(pl_slices[pid - 1][2].stop  for pid in matched_pids))
-            cz0 = max(0, z0 - pad_z); cz1 = min(D, z1 + pad_z)
-            cy0 = max(0, y0 - pad_y); cy1 = min(H, y1 + pad_y)
-            cx0 = max(0, x0 - pad_x); cx1 = min(W, x1 + pad_x)
-            gc_crop = (gl[cz0:cz1, cy0:cy1, cx0:cx1] == gid)
-            mp_crop = np.isin(pl[cz0:cz1, cy0:cy1, cx0:cx1], list(matched_pids))
-            mp_sum = int(mp_crop.sum())
-            ld_g = float((2.0 * int((mp_crop & gc_crop).sum())) / (mp_sum + sz))
-            lnsd_g = compute_nsd(mp_crop, gc_crop, tol=tol, spacing=spacing)
-        per_gt_dice.append(ld_g)
-        per_gt_nsd.append(lnsd_g)
-        size_dice['small' if sz < 100 else ('med' if sz < 1000 else 'large')].append(ld_g)
-
-    matched_all = set(np.unique(pl[gt_mask]).tolist()) - {0} if np_ > 0 else set()
-    n_fp = max(0, int(np_) - len(matched_all))
-    denom_les = float(ng + n_fp)
+    for les in s['lesions']:
+        size_dice['small' if les['vox'] < 100 else ('med' if les['vox'] < 1000 else 'large')].append(les['dice'])
+    inter, psum, gsum = float((pred_mask & gt_mask).sum()), float(pred_mask.sum()), float(gt_mask.sum())
+    u = lambda v: -1.0 if v is None else float(v)  # noqa: E731
     return {
-        'lesion_dice': float(sum(per_gt_dice) / denom_les),
-        'lesion_nsd': float(sum(per_gt_nsd) / denom_les),
-        'lesion_recall': float(tp_g / ng),
-        'fp_components': int(n_fp),
-        'voxel_dice': float(voxel_dice),
-        'voxel_recall': float(voxel_recall),
-        'voxel_precision': float(voxel_precision),
+        'f1': u(s['f1']), 'f1ck': u(s['f1_ckpt']), 'gdice': u(s['global_dice']), 'gnsd': u(s['global_nsd']), 'ghd95': u(s['global_hd95']),
+        'lesion_recall': s['n_tp'] / s['n_gt'] if s['n_gt'] else -1.0,
+        'fp_components': int(s['n_fp']),
+        'voxel_dice': 2.0 * inter / (psum + gsum) if psum + gsum else -1.0,
+        'voxel_recall': inter / gsum if gsum else -1.0,
+        'voxel_precision': inter / psum if psum else (0.0 if gsum else -1.0),
         'size_dice': size_dice,
     }
 
@@ -2226,13 +2288,13 @@ def _eval_single_case_metrics(pred_b, target_b, probs_b=None, spacing=DEFAULT_VO
         case_cd[reg] = ev['voxel_dice']
         case_cd[f'{reg}_recall'] = ev['voxel_recall']
         case_cd[f'{reg}_precision'] = ev['voxel_precision']
-        case_cd[f'{reg}_lesion_dice'] = ev['lesion_dice']
-        case_cd[f'{reg}_lesion_nsd'] = ev['lesion_nsd']
+        for k in ('f1', 'f1ck', 'gdice', 'gnsd'):
+            case_cd[f'{reg}_{k}'] = ev[k]
+            case_lm[f'{reg}_{k}'] = ev[k]
         case_cd[f'{reg}_lesion_recall'] = ev['lesion_recall']
         case_cd[f'{reg}_fp_components'] = float(ev['fp_components'])
 
-        case_lm[f'{reg}_lesion_dice'] = ev['lesion_dice']
-        case_lm[f'{reg}_lesion_nsd'] = ev['lesion_nsd']
+        case_lm[f'{reg}_ghd95'] = ev['ghd95']
         case_lm[f'{reg}_lesion_recall'] = ev['lesion_recall']
         case_lm[f'{reg}_fp_components'] = float(ev['fp_components'])
 
@@ -2241,15 +2303,15 @@ def _eval_single_case_metrics(pred_b, target_b, probs_b=None, spacing=DEFAULT_VO
             case_cd[ck] = ev['voxel_dice']
             case_cd[f'{ck}_recall'] = ev['voxel_recall']
             case_cd[f'{ck}_precision'] = ev['voxel_precision']
-            case_cd[f'{ck}_lesion_dice'] = ev['lesion_dice']
-            case_cd[f'{ck}_lesion_nsd'] = ev['lesion_nsd']
+            for k in ('f1', 'f1ck', 'gdice', 'gnsd'):
+                case_cd[f'{ck}_{k}'] = ev[k]
             case_cd[f'{ck}_lesion_recall'] = ev['lesion_recall']
             case_cd[f'{ck}_fp_components'] = float(ev['fp_components'])
 
         if reg == 'WT':
             case_lm['fp_components'] = float(ev['fp_components'])
             case_lm['lesion_recall'] = ev['lesion_recall']
-            case_lm['wt_nsd'] = ev['lesion_nsd']
+            case_lm['wt_nsd'] = ev['gnsd']
             case_lm['dice_small'] = float(np.mean(ev['size_dice']['small'])) if ev['size_dice']['small'] else -1.0
             case_lm['dice_med'] = float(np.mean(ev['size_dice']['med'])) if ev['size_dice']['med'] else -1.0
             case_lm['dice_large'] = float(np.mean(ev['size_dice']['large'])) if ev['size_dice']['large'] else -1.0
@@ -2354,46 +2416,17 @@ def _lesion_metrics(pred, target, probs=None, use_sigmoid=True, spacing=DEFAULT_
     return lm
 
 def combined_score(cd, lm=None):
-    """
-    Official 6-region lesion-wise score over ('WT', 'TC', 'ET', 'NET', 'CC', 'ED'):
-    0.5 * mean(valid_lesion_dice) + 0.5 * mean(valid_lesion_nsd).
-    Absent-both regions (-1.0) are excluded from numerator and denominator;
-    empty-GT FPs (0.0) remain 0.0 in numerator and +1 in denominator.
-    Falls back to 6-region voxel Dice when lm is None and no *_lesion_dice keys exist.
-    """
+    """D-016/D-018 checkpoint score, the one definition in src/metrics/evaluate.checkpoint_score: mean over the 6
+    regions of mean(F1 ckpt, global Dice, global NSD), each a case mean that skips not-scored cases (-1.0). F1 ckpt =
+    instance F1 with GT specks (<= 10 voxels) as ignore regions; every unmatched prediction stays an FP.
+    Nothing scored at all: -1.0, which never beats a best score."""
     src = lm if lm is not None else cd
-    ld_vals = []
-    lnsd_vals = []
-    has_lesion_keys = False
-    for reg in OFFICIAL_REGIONS:
-        k_ld = f'{reg}_lesion_dice'
-        k_nsd = f'{reg}_lesion_nsd'
-        if (src is not None and k_ld in src) or (cd is not None and k_ld in cd):
-            has_lesion_keys = True
-        v_ld = src.get(k_ld, cd.get(k_ld, -1.0) if cd else -1.0) if src is not None else -1.0
-        v_nsd = src.get(k_nsd, cd.get(k_nsd, -1.0) if cd else -1.0) if src is not None else -1.0
-        if v_ld >= -0.5:
-            ld_vals.append(max(0.0, float(v_ld)))
-        if v_nsd >= -0.5:
-            lnsd_vals.append(max(0.0, float(v_nsd)))
-    if has_lesion_keys:
-        if not ld_vals and not lnsd_vals:
-            return 0.0
-        m_ld = float(np.mean(ld_vals)) if ld_vals else 0.0
-        m_nsd = float(np.mean(lnsd_vals)) if lnsd_vals else 0.0
-        return 0.5 * m_ld + 0.5 * m_nsd
-
-    fallback_keys = (('WT',), ('TC',), ('ET', 'c1'), ('NET', 'c2'), ('CC', 'c3'), ('ED', 'c4'))
-    vals = []
-    for ks in fallback_keys:
-        v = -1.0
-        for k in ks:
-            if cd and k in cd:
-                v = cd[k]
-                break
-        if v >= -0.5:
-            vals.append(max(0.0, float(v)))
-    return float(np.mean(vals)) if vals else 0.0
+    def g(r, k):
+        v = src.get(f'{r}_{k}', -1.0)
+        return None if v < -0.5 else float(v)
+    s = checkpoint_score({r: {'f1_ckpt': g(r, 'f1ck'), 'global_dice': g(r, 'gdice'), 'global_nsd': g(r, 'gnsd')}
+                          for r in OFFICIAL_REGIONS})
+    return -1.0 if s is None else s
 
 def floor_ok(cd, lm=None):
     """
@@ -2704,6 +2737,8 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
     seeded = bool(_gn_ema_state.get('seeded', False))
     eff_total = total_epochs if (total_epochs is not None and total_epochs > 0) else EPOCHS
     eff_warmup = min(WARMUP_EPOCHS, max(1, eff_total // 6))
+    frozen = ([p for n, p in model.named_parameters() if n.removeprefix("module.").startswith(ENCODER)]
+              if epoch <= encoder_warmup(eff_total) else [])
 
     is_tty = sys.stdout.isatty()
     use_amp = (device is not None and getattr(device, "type", "") == "cuda")
@@ -2726,6 +2761,10 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
 
     def _run_optimizer_step(loss_val_scaled, grad_scale=1.0):
         nonlocal gn_ema, seeded, n_up, n_grad_skip, accum_pending, accum_loss_sum, last_gn
+        # Before unscale_: a frozen encoder must not trip the inf check either. No grad = SGD skips it: no decay, no momentum.
+        # ponytail: its backward still runs (requires_grad=False after the DDP wrap breaks the reducer); 7 of 72 epochs
+        for p in frozen:
+            p.grad = None
         scaler.unscale_(optimizer)
         if grad_scale != 1.0:
             for p in model.parameters():
@@ -2771,10 +2810,13 @@ def train_epoch(model, loader, optimizer, criterion, scaler, device, epoch,
                 inputs  = inputs.to(device, non_blocking=non_blocking)
                 targets = targets.to(device, non_blocking=non_blocking)
                 if RECIPE == "b0":
-                    inputs, targets = affine_aug(batch_intensity_aug(inputs), targets)
+                    inputs, targets = train_batch_aug(inputs, targets)
                 with autocast(device_type=device.type, enabled=use_amp):
-                    outputs, _ = model(inputs, lbl=targets)   # list of DS logits
-                    loss = criterion(outputs, targets) / ACCUM_STEPS
+                    outputs, aux = model(inputs, lbl=targets)   # list of DS logits
+                    loss = criterion(outputs, targets)
+                    if "presence" in aux:
+                        loss = loss + F.binary_cross_entropy_with_logits(aux["presence"].float(), presence_target(targets))
+                    loss = loss / ACCUM_STEPS
                 code = 0 if torch.isfinite(loss) else 1
             except torch.cuda.OutOfMemoryError:
                 if not _is_dist():
@@ -2929,17 +2971,11 @@ def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, data
             for reg in OFFICIAL_REGIONS:
                 pb = p_masks[reg]
                 gb = g_masks[reg]
-                if not gb.any() and not pb.any():
-                    continue
-                if not gb.any() and pb.any():
-                    n_empty_gt_fp[reg] += 1
-                    continue
-                if gb.any() and not pb.any():
-                    n_missed_fn[reg] += 1
-                    continue
-                hd = compute_hd95(pb, gb, spacing=spacing)
-                if not np.isnan(hd):
-                    hd_lists[reg].append(hd)
+                n_empty_gt_fp[reg] += int(not gb.any() and pb.any())
+                n_missed_fn[reg] += int(gb.any() and not pb.any())
+                # strict global HD95 (373 for a miss or FP); both-empty cases are not scored, as in Panoptica
+                if cases[-1]['lesion'][f'{reg}_ghd95'] >= -0.5:
+                    hd_lists[reg].append(cases[-1]['lesion'][f'{reg}_ghd95'])
         except Exception as e:
             print(f"  [FULL-VAL] {os.path.basename(path)}: {e}")
 
@@ -2953,12 +2989,12 @@ def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, data
         'c2_dice': full_cd.get('c2', -1.0),
         'c3_dice': full_cd.get('c3', -1.0),
         'c4_dice': full_cd.get('c4', -1.0),
-        'wt_nsd': full_lm.get('WT_lesion_nsd', -1.0),
-        'tc_nsd': full_lm.get('TC_lesion_nsd', -1.0),
-        'c1_nsd': full_lm.get('ET_lesion_nsd', -1.0),
-        'c2_nsd': full_lm.get('NET_lesion_nsd', -1.0),
-        'c3_nsd': full_lm.get('CC_lesion_nsd', -1.0),
-        'c4_nsd': full_lm.get('ED_lesion_nsd', -1.0),
+        'wt_nsd': full_lm.get('WT_gnsd', -1.0),
+        'tc_nsd': full_lm.get('TC_gnsd', -1.0),
+        'c1_nsd': full_lm.get('ET_gnsd', -1.0),
+        'c2_nsd': full_lm.get('NET_gnsd', -1.0),
+        'c3_nsd': full_lm.get('CC_gnsd', -1.0),
+        'c4_nsd': full_lm.get('ED_gnsd', -1.0),
         'wt_hd95': float(np.mean(hd_lists['WT'])) if hd_lists['WT'] else -1.0,
         'tc_hd95': float(np.mean(hd_lists['TC'])) if hd_lists['TC'] else -1.0,
         'c1_hd95': float(np.mean(hd_lists['ET'])) if hd_lists['ET'] else -1.0,
@@ -2979,13 +3015,13 @@ def validate_hd95(model, val_files, device, n=None, epoch=0, use_tta=False, data
     print("  [CONFUSION] GT -> predicted share BG/ET/NET/CC/ED: " + "  ".join(
         f"{n}=" + "/".join(f"{v:.2f}" for v in row) for n, row in zip(("ET", "NET", "CC", "ED"), shares.tolist())))
     print(f"  [FULL-VAL] n={len(cases)}  CombScore={cs:.4f}  Floor={'✓' if fok else '✗'}  "
-          f"WT LesDice={full_lm.get('WT_lesion_dice', -1.0):.4f}  WT NSD={summ['wt_nsd']:.4f}  "
-          f"HD95={summ['wt_hd95']:.1f}mm")
+          f"WT F1={full_lm.get('WT_f1', -1.0):.4f}  WT gDice={full_lm.get('WT_gdice', -1.0):.4f}  WT gNSD={summ['wt_nsd']:.4f}  "
+          f"gHD95={summ['wt_hd95']:.1f}vox")
     for reg, cn in [('WT', 'WT'), ('TC', 'TC'), ('ET', 'c1'), ('NET', 'c2'), ('CC', 'c3'), ('ED', 'c4')]:
         hd_k = {'WT': 'wt_hd95', 'TC': 'tc_hd95', 'ET': 'c1_hd95', 'NET': 'c2_hd95', 'CC': 'c3_hd95', 'ED': 'c4_hd95'}[reg]
-        print(f"  [FULL-VAL] {cn}/{reg:<3} LesDice={full_lm.get(f'{reg}_lesion_dice', -1.0):.4f}  "
-              f"LesNSD={full_lm.get(f'{reg}_lesion_nsd', -1.0):.4f}  "
-              f"VoxDice={full_cd.get(reg, -1.0):.4f}  HD95={summ.get(hd_k, -1.0):.1f}mm  "
+        print(f"  [FULL-VAL] {cn}/{reg:<3} F1={full_lm.get(f'{reg}_f1', -1.0):.4f}  F1ck={full_lm.get(f'{reg}_f1ck', -1.0):.4f}  "
+              f"gDice={full_lm.get(f'{reg}_gdice', -1.0):.4f}  gNSD={full_lm.get(f'{reg}_gnsd', -1.0):.4f}  "
+              f"VoxDice={full_cd.get(reg, -1.0):.4f}  gHD95={summ.get(hd_k, -1.0):.1f}vox  "
               f"fp_empty={n_empty_gt_fp[reg]}  fn_miss={n_missed_fn[reg]}")
     return summ
 
@@ -3075,9 +3111,9 @@ def log_epoch(epoch, tr, raw, post, prev_raw, prev_post, lr, c4h, c1h, bdiv, aux
             ('CC', 'c3/CC', 'c3_dice', 'c3_hd95'),
             ('ED', 'c4/ED', 'c4_dice', 'c4_hd95'),
         ]:
-            print(f"    {cn:<6}  LesDice={fmt(hlm.get(f'{reg}_lesion_dice',-1.0))}  "
-                  f"LesNSD={fmt(hlm.get(f'{reg}_lesion_nsd',-1.0))}  "
-                  f"VoxDice={fmt(hd95.get(vd_k,-1.0))}  HD95={hd95.get(hd_k,-1.0):.1f}mm")
+            print(f"    {cn:<6}  F1={fmt(hlm.get(f'{reg}_f1',-1.0))}  gDice={fmt(hlm.get(f'{reg}_gdice',-1.0))}  "
+                  f"gNSD={fmt(hlm.get(f'{reg}_gnsd',-1.0))}  "
+                  f"VoxDice={fmt(hd95.get(vd_k,-1.0))}  gHD95={hd95.get(hd_k,-1.0):.1f}vox")
     print(SEP)
 
 def log_trend(epoch, history):
@@ -3115,7 +3151,7 @@ def save_checkpoint(path, model, opt, sched, scaler, epoch, best_score,
        'best_tc_post':best_tc,'best_prec':best_prec,'patience':pat,'plateau_count':plt_cnt,
        'prev_raw_wt':prw,'history':history,'hnm_state':hard_negative_miner.state_dict(),
        'flags':flags,'gn_ema_state':gn_ema_state or {'ema':1.0,'seeded':False},
-       'lr_plateau_mul':float(lr_plateau_mul),'last_full_val_ep':int(last_full_val_ep)}
+       'lr_plateau_mul':float(lr_plateau_mul),'last_full_val_ep':int(last_full_val_ep),'score_def':SCORE_DEF}
     try:
         _safe_save(p,path); sz=os.path.getsize(path)/1e6
         print(f"  [ckpt-local] ep={epoch}  {sz:.1f} MB")
@@ -3134,11 +3170,18 @@ def _check_resume_spec(ck_flags):
         raise ValueError(f"checkpoint input spec {ck_spec} != current input spec {input_spec()}; refusing to load it")
     if (ck_recipe := (ck_flags or {}).get("recipe", "v18")) != RECIPE:
         raise ValueError(f"checkpoint recipe {ck_recipe!r} != current recipe {RECIPE!r}; refusing to load it")
+    if (ck_arch := (ck_flags or {}).get("arch", "plain")) != ARCH:
+        raise ValueError(f"checkpoint arch {ck_arch!r} != current arch {ARCH!r}; refusing to load it")
 
 def load_checkpoint(path, model, opt, sched, scaler, device):
+    global ENCODER_INIT
     print(f"\n  ══ LOADING {os.path.getsize(path)/1e6:.1f} MB ══")
     ck=torch.load(path,map_location='cpu',weights_only=False)
     _check_resume_spec(ck.get('flags'))   # before load_state_dict(strict=False) half-loads a different stem
+    pretrained = bool((ck.get('flags') or {}).get('encoder_init'))
+    if ENCODER_INIT and not pretrained:
+        raise ValueError(f"--encoder-init given, but {path} is a run without it: use an empty --output-dir")
+    ENCODER_INIT = pretrained   # the schedule follows the run, not the resume command
 
     # v14: load with strict=False so v13 checkpoints (different head shapes)
     # don't crash — but warn loudly.
@@ -3179,6 +3222,9 @@ def load_checkpoint(path, model, opt, sched, scaler, device):
                     best_tc_post=0., best_prec=0., patience=0, plateau_count=0,
                     prev_raw_wt=0., history=[], lr_plateau_mul=1.0, last_full_val_ep=se)
     state_out = {k: ck.get(k, defaults[k]) for k in defaults}
+    if ck.get('score_def') != SCORE_DEF:  # best score from another definition: not comparable, start over
+        print(f"  [RESUME] best score was {ck.get('score_def', 'pre-D-016')}, now {SCORE_DEF}: best score reset")
+        state_out['best_combined_score'] = -1.0
     return se+1, state_out, gn_ema_state
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -3551,6 +3597,8 @@ def run_training(train_f, val_f, flags=None, args=None):
         USE_ET_CURRICULUM=flags.get('cur',USE_ET_CURRICULUM)
 
     configure_runtime(DEVICE)
+    if SEED is not None:
+        seed_everything(SEED, RANK)
     no_resume = getattr(args, "no_resume", False) if args is not None else False
     if no_resume:
         RESUME_FROM_CHECKPOINT = False
@@ -3559,6 +3607,8 @@ def run_training(train_f, val_f, flags=None, args=None):
         _rp = _find_resume_checkpoint(LOCAL_CKPT_PATH, DRIVE_CKPT_PATH)
         RESUME_FROM_CHECKPOINT = _rp is not None
         RESUME_CHECKPOINT_PATH = _rp or LOCAL_CKPT_PATH
+        if _rp and getattr(args, "init_from", None):
+            raise ValueError(f"--init-from given, but the run would resume from {_rp}: use an empty --output-dir")
 
     print(f"\n  Flags: sigmoid={USE_SIGMOID_HEADS}  et_branch={USE_ET_BRANCH}  "
           f"consistency={USE_CONSISTENCY}  curriculum={USE_ET_CURRICULUM}")
@@ -3573,14 +3623,20 @@ def run_training(train_f, val_f, flags=None, args=None):
     print("  [Train Dataset]")
     tds=ds_cls(train_f,PATCH_SIZE,PATCHES_PER_SCAN_TRAIN,True,train_cache_gb,num_workers=NUM_WORKERS)
     print("  [Val Dataset]")
-    vds=ds_cls(val_f,  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,val_cache_gb,num_workers=0)
+    vds=ds_cls(_patch_val_files(val_f, args),  PATCH_SIZE,PATCHES_PER_SCAN_VAL,  False,val_cache_gb,num_workers=0)
+
+    hard_file = getattr(args, "hard_cases", None)
+    hard_w = hard_case_weights(train_f, hard_file, args.hard_weight) if hard_file else None
+    if hard_w:
+        print(f"  [S] {sum(w != 1 for w in hard_w)} hard-negative cases drawn x{args.hard_weight:g}")
 
     def mk_loader(ds, sh, dl=False, nw=None):
         if len(ds) == 0:
             raise ValueError("Cannot create DataLoader for empty dataset")
         n_workers = NUM_WORKERS if nw is None else nw
         pin_mem = (DEVICE.type == 'cuda')
-        smp = _ShardSampler(len(ds.files), ds.pps, RANK, WORLD) if (_is_dist() and ds.is_train) else None
+        smp = (_ShardSampler(len(ds.files), ds.pps, RANK, WORLD, seed=1000 * (SEED or 0), weights=hard_w)
+               if ds.is_train and (_is_dist() or hard_w) else None)
         kw = dict(batch_size=BATCH_SIZE, shuffle=sh and smp is None, sampler=smp, num_workers=0,
                   pin_memory=pin_mem, drop_last=dl)
         if n_workers > 0:
@@ -3630,7 +3686,7 @@ def run_training(train_f, val_f, flags=None, args=None):
     plateau_state = {'mul': 1.0}
     def base_lr_factor(ep):
         if RECIPE == "b0":
-            return poly_lr(ep, EPOCHS)
+            return b0_lr(ep, EPOCHS)
         if ep < eff_wm:
             return (ep + 1) / eff_wm
         return LR_MIN_FACTOR + (1.0 - LR_MIN_FACTOR) * 0.5 * (1.0 + float(np.cos(np.pi * (ep - eff_wm) / max(1, EPOCHS - eff_wm))))
@@ -3648,7 +3704,7 @@ def run_training(train_f, val_f, flags=None, args=None):
     gn_ema_state={'ema': 1.0, 'seeded': False}   # [V13-2] persists across epochs
     flags_cur={'sig':USE_SIGMOID_HEADS,'etb':USE_ET_BRANCH,'con':USE_CONSISTENCY,
                'cur':USE_ET_CURRICULUM,'cascade':USE_CASCADE_REFINE,'two_stage':USE_TWO_STAGE_SCHED,
-               'input':input_spec(),'recipe':RECIPE}
+               'input':input_spec(),'recipe':RECIPE,'presence':PRESENCE_HEAD,'absent_dice':ABSENT_DICE,'naming':NAMING,'cc_bank':CC_BANK is not None,'seed':SEED,'arch':ARCH}
 
     if RESUME_FROM_CHECKPOINT:
         start,st,gn_ema_state=load_checkpoint(RESUME_CHECKPOINT_PATH,model,opt,sched,scaler,DEVICE)
@@ -3660,10 +3716,21 @@ def run_training(train_f, val_f, flags=None, args=None):
         # The best file is written before the epoch's resume checkpoint. A kill in between leaves it ahead of the
         # checkpoint's best_score: keep the higher one so the re-run epoch cannot replace it with a worse model.
         if os.path.exists(MODEL_SAVE_PATH):
-            file_best = float(torch.load(MODEL_SAVE_PATH, map_location='cpu', weights_only=False).get('combined_score', -1.0))
+            fb = torch.load(MODEL_SAVE_PATH, map_location='cpu', weights_only=False)
+            file_best = float(fb.get('combined_score', -1.0)) if fb.get('score_def') == SCORE_DEF else -1.0
+            if fb.get('score_def') != SCORE_DEF:  # the next best save would overwrite it: keep a copy
+                keep = MODEL_SAVE_PATH[:-3] + f"_{fb.get('score_def', 'pre_d016')}.pt"
+                if not os.path.exists(keep):
+                    _shutil.copy2(MODEL_SAVE_PATH, keep)
+                    print(f"  [RESUME] best file scored under another definition: kept as {keep}")
             if file_best > best_score:
                 print(f"  [RESUME] best file score {file_best:.4f} > checkpoint best {best_score:.4f}: keeping the file's")
                 best_score = file_best
+    elif getattr(args, "init_from", None):
+        init_from(model, args.init_from)
+    elif getattr(args, "encoder_init", None):
+        print(f"  [E] {load_encoder(model, args.encoder_init)} encoder tensors from {args.encoder_init}")
+    flags_cur['encoder_init'] = ENCODER_INIT   # after the resume load, which may set it
     train_model = _ddp(model)   # after the resume load; DDP broadcasts rank 0's weights to the other ranks
 
     full_interval = HD95_EVAL_INTERVAL if FULL_VAL_INTERVAL is None else FULL_VAL_INTERVAL
@@ -3695,7 +3762,8 @@ def run_training(train_f, val_f, flags=None, args=None):
     _write_status("running", epoch=start - 1, best_score=best_score, last_epoch_seconds=0.0)
 
     print(f"\n  Start ep={start}→{EPOCHS}  │  cache={CACHE_VERSION}  │  "
-          f"CombScore=0.5·mean(6-region lesion Dice)+0.5·mean(6-region lesion NSD) (training proxy, not evaluate.py)")
+          f"CombScore = evaluate.checkpoint_score: mean over 6 regions of mean(F1, global Dice, global NSD), "
+          f"both-empty not scored ({SCORE_DEF})")
     print(f"  BATCH_SIZE={BATCH_SIZE}  ACCUM_STEPS={ACCUM_STEPS}  ranks={WORLD}  "
           f"(effective batch={BATCH_SIZE*ACCUM_STEPS*WORLD})  │  "
           f"full-val every {full_interval if full_val_active else 0} ep (best ckpt = best full-val CombScore)")
@@ -3717,6 +3785,9 @@ def run_training(train_f, val_f, flags=None, args=None):
             if DEVICE.type == 'cuda':
                 torch.cuda.reset_peak_memory_stats(DEVICE)
             t_ep_start = time.perf_counter()
+            if ENCODER_INIT and epoch in (start, (w := encoder_warmup(EPOCHS)) + 1, 2 * w + 1):
+                print(f"  [E] ep={epoch}: {'decoder only' if epoch <= w else 'whole network' if epoch <= 2 * w else 'poly'}, "
+                      f"lr={opt.param_groups[0]['lr']:.2e}")
 
             stg = get_training_stage(epoch, EPOCHS)
             tds.set_epoch(epoch, curriculum=USE_ET_CURRICULUM, training_stage=stg)
@@ -3837,7 +3908,7 @@ def run_training(train_f, val_f, flags=None, args=None):
                         print(f"  New best WT prec (full-vol): {best_prec:.4f}")
                     if cs > best_score:
                         best_score = cs; best_pd = drv_pd; best_wt = drv_pw; best_tc = drv_pt; pat = 0
-                        payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
+                        payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score, 'score_def': SCORE_DEF,
                                    'floor_ok': bool(fok), 'wt_recall': drv_pwr, 'c1_dice': drv_pc1, 'c3_dice': drv_pc3, 'flags': flags_cur}
                         local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
                         try:
@@ -3871,7 +3942,7 @@ def run_training(train_f, val_f, flags=None, args=None):
 
                 if cs > best_score:
                     best_score = cs; best_pd = post_m['dice']; best_wt = pw; best_tc = pt; pat = 0
-                    payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score,
+                    payload = {'model': model.state_dict(), 'epoch': epoch, 'combined_score': best_score, 'score_def': SCORE_DEF,
                                'floor_ok': bool(fok), 'wt_recall': pwr, 'c1_dice': pc1, 'c3_dice': pc3, 'flags': flags_cur}
                     local_best = os.path.join(os.path.dirname(LOCAL_CKPT_PATH) or '.', os.path.basename(MODEL_SAVE_PATH))
                     try:
@@ -3902,7 +3973,7 @@ def run_training(train_f, val_f, flags=None, args=None):
                 snap_path = os.path.join(os.path.dirname(MODEL_SAVE_PATH) or '.', "snapshots", f"ep{epoch:03d}.pt")
                 try:
                     _safe_save({"model": model.state_dict(), "epoch": epoch, "combined_score": float(cs),
-                                "floor_ok": bool(fok), "flags": flags_cur}, snap_path)
+                                "score_def": SCORE_DEF, "floor_ok": bool(fok), "flags": flags_cur}, snap_path)
                 except Exception as e:
                     print(f"  [WARN] snapshot ep{epoch:03d}: {e}")
 
@@ -3955,6 +4026,7 @@ def run_training(train_f, val_f, flags=None, args=None):
                 "gn_ema": float(tr.get('gn_ema', 0.0)),
                 "val_dice_mean": float(post_m.get('dice', 0.0)),
                 "combined_score": float(cs),
+                "score_def": SCORE_DEF,
                 "score_source": score_src,
                 "floor_ok": bool(fok),
                 "raw_wt": float(rw),
@@ -3977,18 +4049,30 @@ def run_training(train_f, val_f, flags=None, args=None):
                 "hd95_c3": float(hd95_sum.get('c3_hd95', -1.0)) if full_val_ran else None,
                 "hd95_c4": float(hd95_sum.get('c4_hd95', -1.0)) if full_val_ran else None,
                 "full_val_ran": full_val_ran,
-                "full_wt_lesion_dice": float(hlm.get('WT_lesion_dice', -1.0)) if full_val_ran else None,
-                "full_tc_lesion_dice": float(hlm.get('TC_lesion_dice', -1.0)) if full_val_ran else None,
-                "full_et_lesion_dice": float(hlm.get('ET_lesion_dice', -1.0)) if full_val_ran else None,
-                "full_net_lesion_dice": float(hlm.get('NET_lesion_dice', -1.0)) if full_val_ran else None,
-                "full_cc_lesion_dice": float(hlm.get('CC_lesion_dice', -1.0)) if full_val_ran else None,
-                "full_ed_lesion_dice": float(hlm.get('ED_lesion_dice', -1.0)) if full_val_ran else None,
-                "full_wt_lesion_nsd": float(hlm.get('WT_lesion_nsd', -1.0)) if full_val_ran else None,
-                "full_tc_lesion_nsd": float(hlm.get('TC_lesion_nsd', -1.0)) if full_val_ran else None,
-                "full_et_lesion_nsd": float(hlm.get('ET_lesion_nsd', -1.0)) if full_val_ran else None,
-                "full_net_lesion_nsd": float(hlm.get('NET_lesion_nsd', -1.0)) if full_val_ran else None,
-                "full_cc_lesion_nsd": float(hlm.get('CC_lesion_nsd', -1.0)) if full_val_ran else None,
-                "full_ed_lesion_nsd": float(hlm.get('ED_lesion_nsd', -1.0)) if full_val_ran else None,
+                "full_wt_f1": float(hlm.get('WT_f1', -1.0)) if full_val_ran else None,
+                "full_wt_f1ck": float(hlm.get('WT_f1ck', -1.0)) if full_val_ran else None,
+                "full_wt_gdice": float(hlm.get('WT_gdice', -1.0)) if full_val_ran else None,
+                "full_tc_f1": float(hlm.get('TC_f1', -1.0)) if full_val_ran else None,
+                "full_tc_f1ck": float(hlm.get('TC_f1ck', -1.0)) if full_val_ran else None,
+                "full_tc_gdice": float(hlm.get('TC_gdice', -1.0)) if full_val_ran else None,
+                "full_et_f1": float(hlm.get('ET_f1', -1.0)) if full_val_ran else None,
+                "full_et_f1ck": float(hlm.get('ET_f1ck', -1.0)) if full_val_ran else None,
+                "full_et_gdice": float(hlm.get('ET_gdice', -1.0)) if full_val_ran else None,
+                "full_net_f1": float(hlm.get('NET_f1', -1.0)) if full_val_ran else None,
+                "full_net_f1ck": float(hlm.get('NET_f1ck', -1.0)) if full_val_ran else None,
+                "full_net_gdice": float(hlm.get('NET_gdice', -1.0)) if full_val_ran else None,
+                "full_cc_f1": float(hlm.get('CC_f1', -1.0)) if full_val_ran else None,
+                "full_cc_f1ck": float(hlm.get('CC_f1ck', -1.0)) if full_val_ran else None,
+                "full_cc_gdice": float(hlm.get('CC_gdice', -1.0)) if full_val_ran else None,
+                "full_ed_f1": float(hlm.get('ED_f1', -1.0)) if full_val_ran else None,
+                "full_ed_f1ck": float(hlm.get('ED_f1ck', -1.0)) if full_val_ran else None,
+                "full_ed_gdice": float(hlm.get('ED_gdice', -1.0)) if full_val_ran else None,
+                "full_wt_gnsd": float(hlm.get('WT_gnsd', -1.0)) if full_val_ran else None,
+                "full_tc_gnsd": float(hlm.get('TC_gnsd', -1.0)) if full_val_ran else None,
+                "full_et_gnsd": float(hlm.get('ET_gnsd', -1.0)) if full_val_ran else None,
+                "full_net_gnsd": float(hlm.get('NET_gnsd', -1.0)) if full_val_ran else None,
+                "full_cc_gnsd": float(hlm.get('CC_gnsd', -1.0)) if full_val_ran else None,
+                "full_ed_gnsd": float(hlm.get('ED_gnsd', -1.0)) if full_val_ran else None,
                 "full_combined_score": float(hd95_sum['combined_score']) if full_val_ran else None,
                 "n_updates": int(tr.get('n_up', 0)),
                 "n_oom_skipped": int(tr.get('n_oom', 0)),
@@ -4062,7 +4146,7 @@ def run_training(train_f, val_f, flags=None, args=None):
         raise
 
     print(f"\n  ══ COMPLETE ══  Best={best_score:.4f}  WT={best_wt:.4f}  TC={best_tc:.4f}")
-    if last_hd95: print(f"  WT HD95={last_hd95.get('wt_hd95',-1):.1f}mm  ET HD95={last_hd95.get('c1_hd95',-1):.1f}mm")
+    if last_hd95: print(f"  WT gHD95={last_hd95.get('wt_hd95',-1):.1f}vox  ET gHD95={last_hd95.get('c1_hd95',-1):.1f}vox")
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  POST-EDIT ALIGNMENT SELF-CHECK
@@ -4125,34 +4209,28 @@ def run_alignment_self_check():
     assert pred.min() >= 0 and pred.max() <= 4, f'pred labels out of range: {pred.min()}..{pred.max()}'
     hole_probs = torch.zeros(1, NUM_CLASSES, 16, 16, 16)
     hole_probs[:, 0] = 0.9
-    hole_probs[:, ED_LABEL, 4:8, 4:8, 4:8] = 10.0   # 64-voxel contiguous tumor
+    hole_probs[:, ED_LABEL, 4:12, 4:12, 4:12] = 10.0   # 512-voxel contiguous tumor (above the b0 WT filter, 200)
     hole_probs[:, ET_LABEL, 5, 5, 5:7] = 20.0       # 2-voxel ET core inside ED
     hole_pred, _ = postprocess(hole_probs, already_probs=True)
     core = ED_LABEL if RECIPE == "b0" else ET_LABEL   # b0 merges the 2-voxel ET speck into its ED neighbour, no hole
     assert (hole_pred[0, 5, 5, 5:7] == core).all(), 'postprocess punched hole inside contiguous tumor'
 
-    # 8) calculate_metrics returns all 6 regions & lesion-wise Dice/NSD without +1e-5 smoothing
+    # 8) calculate_metrics returns all 6 regions & strict F1/global Dice/NSD without +1e-5 smoothing
     md, cd, lm = calculate_metrics(out_eval, lbl_b, already_argmaxed=False)
     for reg in OFFICIAL_REGIONS:
-        assert reg in cd and f'{reg}_lesion_dice' in lm and f'{reg}_lesion_nsd' in lm
+        assert reg in cd and all(f'{reg}_{k}' in lm for k in ('f1', 'f1ck', 'gdice', 'gnsd'))
     zero_pred = torch.zeros_like(lbl_b)
     _, z_cd, z_lm = calculate_metrics(zero_pred, lbl_b, already_argmaxed=True)
-    assert z_cd['WT'] == 0.0 and z_lm['WT_lesion_dice'] == 0.0, 'expected exact 0.0 without +1e-5 smoothing'
+    assert z_cd['WT'] == 0.0 and z_lm['WT_gdice'] == 0.0, 'expected exact 0.0 without +1e-5 smoothing'
 
-    # 9) Combined score scores 6-region lesion-wise Dice+NSD, excludes -1.0 absent-both, penalizes empty-GT FPs
-    cs = combined_score(
-        {'WT': 0.9, 'TC': 0.8},
-        {'WT_lesion_dice': 0.8, 'WT_lesion_nsd': 0.6,
-         'TC_lesion_dice': -1.0, 'TC_lesion_nsd': -1.0,
-         'ET_lesion_dice': 0.0, 'ET_lesion_nsd': 0.0,
-         'NET_lesion_dice': -1.0, 'NET_lesion_nsd': -1.0,
-         'CC_lesion_dice': -1.0, 'CC_lesion_nsd': -1.0,
-         'ED_lesion_dice': -1.0, 'ED_lesion_nsd': -1.0},
-    )
-    assert abs(cs - 0.35) < 1e-6, f'unexpected combined_score {cs}'
+    # 9) Combined score = evaluate.checkpoint_score: regions with nothing scored (-1.0) left out, misses score 0
+    nan6 = {f'{r}_{k}': -1.0 for r in OFFICIAL_REGIONS for k in ('f1ck', 'gdice', 'gnsd')}
+    cs = combined_score({'WT': 0.9, 'TC': 0.8}, {**nan6, 'WT_f1ck': 1.0, 'WT_gdice': 0.8, 'WT_gnsd': 0.6,
+                                                 'ET_f1ck': 0.0, 'ET_gdice': 0.0, 'ET_gnsd': 0.0})
+    assert abs(cs - 0.4) < 1e-6, f'unexpected combined_score {cs}'
 
     print(f'  [ALIGN-CHECK {RECIPE}] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | '
-          '0-bg norm | no-hole postprocess | 6-region lesion Dice/NSD | combined_score')
+          '0-bg norm | no-hole postprocess | 6-region F1/global Dice/NSD | combined_score')
 # ══════════════════════════════════════════════════════════════════════════════
 #  ENTRY POINT
 # ══════════════════════════════════════════════════════════════════════════════
@@ -4182,6 +4260,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--cache", choices=["v1", "v2"], default="v1", help="Input cache: v1 (legacy .pt) or v2 (ADR-001).")
     p.add_argument("--recipe", choices=["v18", "b0"], default="v18",
                    help="v18 (UNet3D, AdamW) or b0 (plain nnU-Net baseline, D-014).")
+    p.add_argument("--init-from", default=None, help="Start epoch 1 from this snapshot's weights (fresh optimizer).")
+    p.add_argument("--arch", choices=["plain", "resencl"], default="plain", help="E: b0 network, PlainUNet or nnU-Net ResEnc-L.")
+    p.add_argument("--encoder-init", default=None,
+                   help="E: pretrained ResEnc-L encoder (.pth) and its two-phase warm-up; ignored when the run resumes.")
+    p.add_argument("--lr", type=float, default=None, help="Override the recipe's initial learning rate.")
+    p.add_argument("--seed", type=int, default=None, help="Seed sampling, augmentation and init.")
+    p.add_argument("--naming-loss", action="store_true", help="B: tissue cross-entropy inside the tumour, balanced per tissue and patient.")
+    p.add_argument("--cc-bank", default=None, help="C: cc_bank.pt; pastes cysts of other train patients into NET.")
+    p.add_argument("--absent-dice", action="store_true", help="L probe: usable Dice gradient for classes absent from the patch.")
+    p.add_argument("--presence-head", action="store_true", help="P probe: ET/CC/ED presence head (b0 only).")
+    p.add_argument("--no-aug", action="store_true", help="G5 probe: train without augmentation (b0 only).")
+    p.add_argument("--hard-cases", default=None, help="S probe: JSON with the train hard-negative case ids.")
+    p.add_argument("--hard-weight", type=float, default=3.0, help="S probe: sampling weight of a hard case.")
+    p.add_argument("--patch-val-cases", type=int, default=None, help="Patch validation on the first N val cases only (log use).")
+    p.add_argument("--patch-val-ids", default=None, help="Patch validation on these val ids only, comma list (log use).")
     p.add_argument("--clahe-dir", type=str, default=None, help="v2: CLAHE sidecar directory.")
     p.add_argument("--clahe-mods", type=str, default="", help="v2: comma list of CLAHE sidecar channels to append (needs --clahe-dir).")
     p.add_argument("--grad-channels", type=str, default="",
@@ -4265,6 +4358,7 @@ def _apply_cli_config(args):
     global EARLY_STOPPING_PATIENCE, CALIBRATE_L4, SLOW_EPOCH_THRESHOLD_MIN, EXIT_ON_SLOW_EPOCH
     global EMBED_ANALYSIS_EVERY, EMBED_RUN_NOW, EMBED_MAX_VOXELS
     global MAX_CONSECUTIVE_OOMS, LOG_BATCH_INTERVAL, DEBUG_MODE, SKIP_ALIGNMENT_CHECK, SNAPSHOT_EVERY
+    global NAMING, CC_BANK, SEED, ABSENT_DICE, PRESENCE_HEAD, NO_AUG, INITIAL_LR, ENCODER_INIT
 
     clahe, grad = ([m for m in s.split(",") if m] for s in (args.clahe_mods, args.grad_channels))
     if args.cache == "v1":
@@ -4280,7 +4374,19 @@ def _apply_cli_config(args):
         for flag, mods in (("--clahe-mods", clahe), ("--grad-channels", grad)):
             if bad := [m for m in mods if m not in MODS]:
                 raise ValueError(f"{flag}: unknown modality {bad}, expected {list(MODS)}")
+    if args.recipe != "b0" and (args.absent_dice or args.presence_head or args.no_aug or args.naming_loss or args.cc_bank):
+        raise ValueError("--naming-loss/--cc-bank/--absent-dice/--presence-head/--no-aug need --recipe b0")
+    if args.arch == "resencl" and (args.presence_head or grad or clahe):
+        raise ValueError("--arch resencl takes the 4 modalities only: no --presence-head/--grad-channels/--clahe-mods")
+    if args.encoder_init and (args.arch != "resencl" or args.init_from):
+        raise ValueError("--encoder-init needs --arch resencl and excludes --init-from")
     apply_recipe(args.recipe)
+    apply_arch(args.arch)
+    ENCODER_INIT = bool(args.encoder_init)
+    NAMING, CC_BANK = args.naming_loss, args.cc_bank
+    SEED, ABSENT_DICE, PRESENCE_HEAD, NO_AUG = args.seed, args.absent_dice, args.presence_head, args.no_aug
+    if args.lr is not None:
+        INITIAL_LR = args.lr
     apply_input_spec({"cache": args.cache, "grad_idx": tuple(MODS.index(m) for m in grad), "clahe_mods": clahe}, args.clahe_dir)
     if WORLD > 1 and (args.stage_local or args.exit_on_slow_epoch):
         raise ValueError("--stage-local and --exit-on-slow-epoch are single-process only (every rank would stage or "

@@ -1,0 +1,51 @@
+[{"stream_name":"stdout","time":1.934259564,"data":"+ nvidia-smi -L; nproc; free -g\n"}
+,{"stream_name":"stdout","time":1.972517598,"data":"GPU 0: Tesla T4 (UUID: GPU-5ce8f146-b1c6-d618-6255-f4fedf197757)\n"}
+,{"stream_name":"stdout","time":1.9725453050000001,"data":"GPU 1: Tesla T4 (UUID: GPU-9640a786-c6fc-b5d0-c986-d53ba058fc5c)\n"}
+,{"stream_name":"stdout","time":1.983984359,"data":"4\n"}
+,{"stream_name":"stdout","time":2.042643432,"data":"               total        used        free      shared  buff/cache   available\n"}
+,{"stream_name":"stdout","time":2.042675141,"data":"Mem:              31           1          25           0           4          30\n"}
+,{"stream_name":"stdout","time":2.042679086,"data":"Swap:              0           0           0\n"}
+,{"stream_name":"stdout","time":2.946957113,"data":"+ tar xzf /kaggle/input/datasets/lbhargav0914/b0-evalpkg/evalpkg.tgz -C /tmp/pkg\n"}
+,{"stream_name":"stdout","time":7.021539874,"data":"DATA=/kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0: 39 val ids, 0 missing\n"}
+,{"stream_name":"stdout","time":1053.307590678,"data":"+ tail -n 3 /kaggle/working/eval/*.log\n"}
+,{"stream_name":"stdout","time":1053.317764422,"data":"==\u003e /kaggle/working/eval/gpu0.log \u003c==\n"}
+,{"stream_name":"stdout","time":1053.317794245,"data":"[infer] 38/39 BraTS-PED-00256-000 8.5s\n"}
+,{"stream_name":"stdout","time":1053.317802051,"data":"[infer] 39/39 BraTS-PED-00263-000 8.9s\n"}
+,{"stream_name":"stdout","time":1053.317808626,"data":"[infer] ok=39 unlabeled=0 failed=0 sec/case=8.800067528923082\n"}
+,{"stream_name":"stdout","time":1053.317813398,"data":"\n"}
+,{"stream_name":"stdout","time":1053.317818386,"data":"==\u003e /kaggle/working/eval/gpu1.log \u003c==\n"}
+,{"stream_name":"stdout","time":1053.317824009,"data":"[infer] 109/110 BraTS-PED-00265-000 6.1s\n"}
+,{"stream_name":"stdout","time":1053.317828668,"data":"[infer] 110/110 BraTS-PED-00266-000 6.2s\n"}
+,{"stream_name":"stdout","time":1053.317833928,"data":"[infer] ok=110 unlabeled=0 failed=0 sec/case=5.679091069418179\n"}
+,{"stream_name":"stdout","time":1053.317978818,"data":"[stages] rc={'gpu0': 0, 'gpu1': 0}\n"}
+,{"stream_name":"stdout","time":1053.317993472,"data":"+ mkdir -p /kaggle/working/eval/train/preds \u0026\u0026 cp /kaggle/working/eval/train_a/preds/*.npz /kaggle/working/eval/train_b/preds/*.npz /kaggle/working/eval/train/preds/ \u0026\u0026 rm -rf /kaggle/working/eval/train_a /kaggle/working/eval/train_b\n"}
+,{"stream_name":"stdout","time":1053.381392342,"data":"+ /usr/bin/python3 -m src.metrics.evaluate --pred-dir /kaggle/working/eval/train/preds --out-dir /kaggle/working/eval/train\n"}
+,{"stream_name":"stdout","time":1639.148414493,"data":"[evaluate] scored 220 cases (failed 0) -\u003e /kaggle/working/eval/train\n"}
+,{"stream_name":"stdout","time":1639.1957702,"data":"+ cat /kaggle/working/eval/train/scorecard.md | head -n 14\n"}
+,{"stream_name":"stdout","time":1639.20660659,"data":"# Scorecard\n"}
+,{"stream_name":"stdout","time":1639.206635479,"data":"\n"}
+,{"stream_name":"stdout","time":1639.20664222,"data":"ckpt: `?` (epoch ?) · pred: `pred_post` · gate: ? · tta: ? · scored 220 · failed 0\n"}
+,{"stream_name":"stdout","time":1639.206648138,"data":"\n"}
+,{"stream_name":"stdout","time":1639.206653645,"data":"| Region | Dice mean | Dice mean (GT present) | Dice median | NSD mean | NSD median | HD95 mean | GT present | both empty | empty-GT FP | TP | FN | FP | tiny GT | small det |\n"}
+,{"stream_name":"stdout","time":1639.206658662,"data":"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"}
+,{"stream_name":"stdout","time":1639.206663269,"data":"| ET | 0.713 | 0.749 | 0.825 | 0.748 | 0.901 | 62.637 | 160 | 37 | 23 | 153 | 8 | 46 | 93 | 0.851 |\n"}
+,{"stream_name":"stdout","time":1639.206685363,"data":"| NET | 0.805 | 0.805 | 0.902 | 0.735 | 0.804 | 39.373 | 220 | 0 | 0 | 221 | 1 | 96 | 50 | 0.750 |\n"}
+,{"stream_name":"stdout","time":1639.206688561,"data":"| CC | 0.721 | 0.675 | 1.000 | 0.731 | 1.000 | 77.771 | 90 | 98 | 32 | 72 | 5 | 73 | 78 | 0.862 |\n"}
+,{"stream_name":"stdout","time":1639.206691015,"data":"| ED | 0.756 | 0.644 | 1.000 | 0.745 | 1.000 | 74.295 | 78 | 116 | 26 | 53 | 12 | 54 | 86 | 0.368 |\n"}
+,{"stream_name":"stdout","time":1639.206693568,"data":"| TC | 0.894 | 0.894 | 0.933 | 0.785 | 0.826 | 15.483 | 220 | 0 | 0 | 222 | 3 | 14 | 73 | 0.600 |\n"}
+,{"stream_name":"stdout","time":1639.206696027,"data":"| WT | 0.899 | 0.899 | 0.936 | 0.796 | 0.828 | 15.804 | 220 | 0 | 0 | 222 | 4 | 13 | 69 | 0.500 |\n"}
+,{"stream_name":"stdout","time":1639.206698603,"data":"\n"}
+,{"stream_name":"stdout","time":1639.206701489,"data":"## Worst 5 cases per region (by lesion-wise Dice)\n"}
+,{"stream_name":"stdout","time":1639.207109465,"data":"+ cd /kaggle/working/eval \u0026\u0026 tar czf /kaggle/working/eval_train_small.tgz --exclude=preds . \u0026\u0026 du -sh /kaggle/working/eval/*\n"}
+,{"stream_name":"stdout","time":1639.233296518,"data":"8.0K\t/kaggle/working/eval/gpu0.log\n"}
+,{"stream_name":"stdout","time":1639.233340763,"data":"8.0K\t/kaggle/working/eval/gpu1.log\n"}
+,{"stream_name":"stdout","time":1639.234107185,"data":"9.0M\t/kaggle/working/eval/train\n"}
+,{"stream_name":"stdout","time":1639.234322379,"data":"247M\t/kaggle/working/eval/val_probs\n"}
+,{"stream_name":"stdout","time":1639.234569856,"data":"EVAL_DONE\n"}
+,{"stream_name":"stderr","time":1642.057471489,"data":"/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\\|'\n"}
+,{"stream_name":"stderr","time":1642.057504082,"data":"  cells[i][c] = re.sub('\\\\\\\\\\|', '|', cell)\n"}
+,{"stream_name":"stderr","time":1642.547088678,"data":"/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\\_'\n"}
+,{"stream_name":"stderr","time":1642.547126773,"data":"  text = re.sub(r'_', '\\_', text) # Escape underscores in display text\n"}
+,{"stream_name":"stderr","time":1643.769203165,"data":"[NbConvertApp] Converting notebook __script__.ipynb to html\n"}
+,{"stream_name":"stderr","time":1645.316931073,"data":"[NbConvertApp] Writing 291744 bytes to __results__.html\n"}
+]

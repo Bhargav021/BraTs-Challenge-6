@@ -1,0 +1,36 @@
+rules: strict
+metric      region  A_mean  B_mean  diff  CI95            p_perm  B>A  B<A  ties  n  flips
+f1_ckpt     ET      0.598   0.582  -0.016 [-0.054,+0.014]  0.5035    2    2    23  27  1
+f1_ckpt     NET     0.780   0.899  +0.119 [+0.052,+0.194]  0.0021   10    0    29  39  0
+f1_ckpt     CC      0.170   0.170  +0.000 [+0.000,+0.000]  1.0000    0    0    22  22  0
+f1_ckpt     ED      0.445   0.290  -0.155 [-0.455,+0.100]  0.3804    3    3     4  10  3
+f1_ckpt     TC      0.922   0.944  +0.021 [+0.000,+0.060]  0.4899    2    0    37  39  0
+f1_ckpt     WT      0.966   0.966  +0.000 [+0.000,+0.000]  1.0000    0    0    39  39  0
+f1          ET      0.412   0.399  -0.013 [-0.042,+0.011]  0.4996    2    2    28  32  1
+f1          NET     0.639   0.681  +0.042 [+0.004,+0.089]  0.0727    9    1    29  39  0
+f1          CC      0.144   0.144  +0.000 [+0.000,+0.000]  1.0000    0    0    25  25  0
+f1          ED      0.184   0.082  -0.101 [-0.237,+0.013]  0.2550    3    3     9  15  0
+f1          TC      0.752   0.755  +0.003 [+0.000,+0.008]  0.5001    2    0    37  39  0
+f1          WT      0.790   0.790  +0.000 [+0.000,+0.000]  1.0000    0    0    39  39  0
+global_dice ET      0.500   0.495  -0.005 [-0.012,+0.000]  0.1821    6    7    19  32  1
+global_dice NET     0.833   0.834  +0.001 [-0.000,+0.003]  0.1083   17    4    18  39  0
+global_dice CC      0.116   0.116  -0.000 [-0.000,+0.000]  1.0000    0    1    24  25  0
+global_dice ED      0.204   0.121  -0.082 [-0.200,-0.001]  0.0972    2    5     8  15  0
+global_dice TC      0.904   0.905  +0.000 [-0.000,+0.001]  0.2807    9    3    27  39  0
+global_dice WT      0.919   0.919  +0.000 [+0.000,+0.000]  1.0000    0    0    39  39  0
+global_nsd  ET      0.319   0.315  -0.004 [-0.011,-0.000]  0.0999    5    8    19  32  1
+global_nsd  NET     0.408   0.408  +0.001 [-0.001,+0.002]  0.4662   13    8    18  39  0
+global_nsd  CC      0.096   0.096  -0.000 [-0.000,+0.000]  1.0000    0    1    24  25  0
+global_nsd  ED      0.118   0.062  -0.056 [-0.121,-0.001]  0.0616    2    5     8  15  0
+global_nsd  TC      0.415   0.416  +0.001 [-0.000,+0.003]  0.2347    9    3    27  39  0
+global_nsd  WT      0.431   0.431  +0.000 [+0.000,+0.000]  1.0000    0    0    39  39  0
+
+Mechanism counts A -> B; checkpoint score 0.4997 -> 0.4982
+checkpoint score B - A on 39 common cases -0.0015, case-bootstrap 95% CI [-0.0253, +0.0206], P(B <= A) 0.542
+ET   TP 26->24  FP 11->8  FP specks 0->0  missed 111->113  missed specks 69->69  fragmented 4->2  presence FP 3->2  presence FN 8->8
+NET  TP 43->41  FP 54->0  FP specks 44->0  missed 136->138  missed specks 119->120  fragmented 6->0  presence FP 0->0  presence FN 0->0
+CC   TP 7->7  FP 31->31  FP specks 0->0  missed 116->116  missed specks 103->103  fragmented 2->2  presence FP 8->8  presence FN 5->5
+ED   TP 7->4  FP 17->6  FP specks 0->0  missed 37->40  missed specks 30->30  fragmented 2->0  presence FP 3->3  presence FN 2->8
+TC   TP 41->41  FP 5->0  FP specks 4->0  missed 98->98  missed specks 89->89  fragmented 1->0  presence FP 0->0  presence FN 0->0
+WT   TP 41->41  FP 0->0  FP specks 0->0  missed 45->45  missed specks 41->41  fragmented 0->0  presence FP 0->0  presence FN 0->0
+

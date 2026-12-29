@@ -1,0 +1,75 @@
+
+====================================================================================================
+  SESSION START 2026-12-24T08:15:53Z  pid=36  (lines above this marker are from earlier sessions of this run)
+====================================================================================================
+  [ALIGN-CHECK b0] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | 0-bg norm | no-hole postprocess | 6-region F1/global Dice/NSD | combined_score
+  [EXCLUDE] configured=['BraTS-PED-00024-000.pt', 'BraTS-PED-00098-000.pt'] matched=0 []
+  [SPLITS] Loaded locked split configs/splits.json (train=220, val=39)
+  Train=220  Val=39  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)
+  [ENCODING v2] BraTS-PED-00001-000.pt: image=(4, 228, 216, 155) torch.float16 clahe=[] | label=(228, 216, 155) torch.uint8 range=[0,4]
+  [ENCODING v2] BraTS-PED-00143-000.pt: image=(4, 180, 213, 155) torch.float16 clahe=[] | label=(180, 213, 155) torch.uint8 range=[0,3]
+  [ENCODING v2] BraTS-PED-00266-000.pt: image=(4, 191, 206, 155) torch.float16 clahe=[] | label=(191, 206, 155) torch.uint8 range=[0,2]
+  [ENCODING v2] BraTS-PED-00008-000.pt: image=(4, 153, 194, 155) torch.float16 clahe=[] | label=(153, 194, 155) torch.uint8 range=[0,4]
+
+  Flags: sigmoid=True  et_branch=False  consistency=False  curriculum=False
+  Hyperparams: LR=0.005  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False
+  [CacheRAM] capped 100.0→19.5 GB (70% of 27.8 GB free)
+  [Train Dataset]
+  [C] 52 cyst donors, pasted into 30% of the patches
+Dataset: 220 scans, 220 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  [Val Dataset]
+Dataset: 1 scans, 1 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  DataLoader[train] workers=1 threads/worker=1 persistent=True prefetch=2 sampler=shard ✓
+  DataLoader[val] workers=0 (main process)
+
+  Train=110 batches  Val=1 batches
+  Params: 31.20M
+  Recipe=b0  model=PlainUNet  opt=SGD  loss=NnUNetLoss  LR=0.005 (poly 0.9)  GRAD_CLIP=12.0  WT_LOSS_W=0.0  gate=False
+  [INIT] weights from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt (epoch 95), new: []
+
+  Start ep=1→1  │  cache=v2  │  CombScore = evaluate.checkpoint_score: mean over 6 regions of mean(F1, global Dice, global NSD), both-empty not scored (d018_strict_f1ckpt_gdice_gnsd+pp_d019)
+  BATCH_SIZE=1  ACCUM_STEPS=1  ranks=2  (effective batch=2)  │  full-val every 0 ep (best ckpt = best full-val CombScore)
+  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement
+  Floor (informational): WT_recall≥0.6  AND  c1..c4 Dice>0.0 when present  │  ET_LABEL=1  NET_LABEL=2  CC_LABEL=3  ED_LABEL=4  TC_LABELS=(1, 2, 3)
+  CE class weights: none (nnU-Net)  │  WT_W=0.0  CLS_W=1.0
+
+  [GRAD-GUARD] ep1: gn=INF (ema=1.00) — skip
+[train] ep=1/1 batch=1/110 bs=1 loss=8.2286 gn=INF ema=1.00 lr=5.00e-03 elapsed=12.9s data_wait=1.2s skips(oom/nonfinite/grad)=0/0/1 vram=0.3/0.8/2.7GB
+[train] ep=1/1 batch=20/110 bs=1 loss=0.8769 gn=1.50 ema=9.46 lr=5.00e-03 elapsed=36.3s data_wait=15.8s skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB
+[train] ep=1/1 batch=40/110 bs=1 loss=1.7883 gn=5.58 ema=7.20 lr=5.00e-03 elapsed=61.4s data_wait=32.3s skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB
+[train] ep=1/1 batch=60/110 bs=1 loss=1.5011 gn=1.94 ema=5.02 lr=5.00e-03 elapsed=89.2s data_wait=51.4s skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB
+[train] ep=1/1 batch=80/110 bs=1 loss=2.1120 gn=1.68 ema=4.10 lr=5.00e-03 elapsed=114.1s data_wait=67.1s skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB
+[train] ep=1/1 batch=100/110 bs=1 loss=1.2492 gn=2.11 ema=3.15 lr=5.00e-03 elapsed=138.2s data_wait=79.6s skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB
+[train] ep=1/1 batch=110/110 bs=1 loss=1.3310 gn=5.15 ema=3.30 lr=5.00e-03 elapsed=151.3s data_wait=87.6s skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB
+[ACT] ep=1 act_max=52.3 headroom=1251.4x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   1  │  SegLoss=1.6122  │  LR(next)=0.0000000  │  GradNorm(mean)=3.675  GN_EMA=3.297  │  updates=109  skips(oom/nonfinite/grad)=0/0/1  data_wait=88s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=75  mean=7173  med=2514  p10=11  below_floor=17%
+  [ET audit] N=81  mean=8812  med=3851
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8952  Recall=0.8222  Prec=0.9825   
+    TC    Dice=0.8475  Recall=0.7672  Prec=0.9466
+    c1/ET    Dice=0.8328  Rec=0.7464  Prec=0.9420  Brier=0.0029  ECE=0.0035   
+    c2/NET   Dice=0.6104  Rec=0.5303  Prec=0.7189
+    c3/CC    Dice=0.6946  Rec=0.7075  Prec=0.6821  Brier=0.0045  ECE=0.0040
+    c4/ED    Dice=0.1512  Rec=0.1748  Prec=0.1332  Brier=0.0031  ECE=0.0033
+    c4-Confidence H=0.9986  unc_frac=0.886
+    FP/case=11.00  LesionRec=0.250  NSD=0.183
+    SizeDice small=0.000  med=-1.000  large=0.899
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8976  Recall=0.8222  Prec=0.9883   
+    TC    Dice=0.8514  Rec=0.7695  Prec=0.9528
+    c1/ET=0.8367  c2/NET=0.6176  c3/CC=0.6980  c4/ED=0.1543
+    CombScore=0.4759  Floor=✓  FP/case=1.00  LesionRec=0.250  NSD=0.187
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=1] train hits=2 misses=110 evictions=0 entries=110 size=5.903GB | val hits=1 misses=1 evictions=0
+  New best WT prec: 0.9883
+  ✓ Best Score=0.4759  WT_rec=0.8222  c1=0.8367  c3/ET=0.6980
+[EPOCH-SUMMARY] ep=1/1 elapsed=157.1s (train=151s val=5s full_val=0s data_wait=88s) seg_loss=1.6122 val_loss=1.4155 val_dice=0.6759 wt=0.8976 c1=0.8367 c2=0.6176 c3=0.6980 c4=0.1543 score=0.4759 score_src=patch best=0.4759(patch) since_best=0ep lr=0.000000 updates=109 skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB
+  [ckpt-local] ep=1  249.7 MB
+
+  ══ COMPLETE ══  Best=0.4759  WT=0.8976  TC=0.8514

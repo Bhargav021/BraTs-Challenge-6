@@ -1,0 +1,184 @@
+[{"stream_name":"stdout","time":3.5941658629999997,"data":"+ [0.0 min] nvidia-smi -L; nproc; free -g | head -2\n"}
+,{"stream_name":"stdout","time":3.628563138,"data":"GPU 0: Tesla T4 (UUID: GPU-c96514df-45c0-6d0e-dd80-590ab5d83596)\n"}
+,{"stream_name":"stdout","time":3.628606756,"data":"GPU 1: Tesla T4 (UUID: GPU-13abe94f-a99e-5acb-6a3a-501cb7b1ec65)\n"}
+,{"stream_name":"stdout","time":3.638809802,"data":"4\n"}
+,{"stream_name":"stdout","time":3.659375851,"data":"               total        used        free      shared  buff/cache   available\n"}
+,{"stream_name":"stdout","time":3.659422141,"data":"Mem:              31           1          25           0           5          29\n"}
+,{"stream_name":"stdout","time":12.396158382,"data":"+ [0.2 min] /usr/bin/python3 -m torch.distributed.run --standalone --nproc_per_node=2 -m src.train --config configs/probes/R1.yaml --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --init-from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt\n"}
+,{"stream_name":"stdout","time":2512.390404341,"data":"+ [41.9 min] grep -E 'EPOCH-SUMMARY|INIT|hard-negative' /kaggle/working/R1/train.log | cut -c1-330 || true\n"}
+,{"stream_name":"stdout","time":2512.407492539,"data":"  Train=220  Val=39  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)\n"}
+,{"stream_name":"stdout","time":2512.407543994,"data":"  Hyperparams: LR=0.005  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False\n"}
+,{"stream_name":"stdout","time":2512.407553699,"data":"  [INIT] weights from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt (epoch 95), new: []\n"}
+,{"stream_name":"stdout","time":2512.407561088,"data":"[EPOCH-SUMMARY] ep=1/12 elapsed=291.8s (train=286s val=5s full_val=0s data_wait=60s) seg_loss=0.6174 val_loss=0.5186 val_dice=0.6944 wt=0.9275 c1=0.8382 c2=0.7113 c3=0.3756 c4=0.3975 score=0.5737 score_src=patch best=0.5737(patch) since_best=0ep lr=0.004623 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407568394,"data":"[EPOCH-SUMMARY] ep=2/12 elapsed=195.9s (train=192s val=4s full_val=0s data_wait=0s) seg_loss=0.6260 val_loss=0.4970 val_dice=0.6971 wt=0.9311 c1=0.8580 c2=0.7316 c3=0.2425 c4=0.4982 score=0.5697 score_src=patch best=0.5737(patch) since_best=1ep lr=0.004243 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407573863,"data":"[EPOCH-SUMMARY] ep=3/12 elapsed=195.0s (train=191s val=4s full_val=0s data_wait=0s) seg_loss=0.6196 val_loss=0.4193 val_dice=0.7556 wt=0.9339 c1=0.8687 c2=0.7679 c3=0.6474 c4=0.3996 score=0.5932 score_src=patch best=0.5932(patch) since_best=0ep lr=0.003859 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407594067,"data":"[EPOCH-SUMMARY] ep=4/12 elapsed=195.7s (train=192s val=4s full_val=0s data_wait=1s) seg_loss=0.6126 val_loss=0.4604 val_dice=0.7246 wt=0.9414 c1=0.8806 c2=0.7604 c3=0.3684 c4=0.4700 score=0.5883 score_src=patch best=0.5932(patch) since_best=1ep lr=0.003471 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407601774,"data":"[EPOCH-SUMMARY] ep=5/12 elapsed=195.5s (train=191s val=4s full_val=0s data_wait=0s) seg_loss=0.6102 val_loss=0.3354 val_dice=0.7993 wt=0.9269 c1=0.8827 c2=0.7909 c3=0.8016 c4=0.4784 score=0.6335 score_src=patch best=0.6335(patch) since_best=0ep lr=0.003078 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407610577,"data":"[EPOCH-SUMMARY] ep=6/12 elapsed=195.4s (train=191s val=4s full_val=0s data_wait=0s) seg_loss=0.6063 val_loss=0.4734 val_dice=0.7125 wt=0.9418 c1=0.8735 c2=0.7849 c3=0.5914 c4=0.1540 score=0.5910 score_src=patch best=0.6335(patch) since_best=1ep lr=0.002679 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407629775,"data":"[EPOCH-SUMMARY] ep=7/12 elapsed=195.7s (train=192s val=4s full_val=0s data_wait=1s) seg_loss=0.6011 val_loss=0.4530 val_dice=0.7251 wt=0.9271 c1=0.8757 c2=0.7740 c3=0.6307 c4=0.2297 score=0.5592 score_src=patch best=0.6335(patch) since_best=2ep lr=0.002274 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.40763574,"data":"[EPOCH-SUMMARY] ep=8/12 elapsed=195.8s (train=192s val=4s full_val=0s data_wait=1s) seg_loss=0.6005 val_loss=0.3964 val_dice=0.7557 wt=0.9283 c1=0.8891 c2=0.7905 c3=0.7364 c4=0.2718 score=0.6010 score_src=patch best=0.6335(patch) since_best=3ep lr=0.001860 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407640667,"data":"[EPOCH-SUMMARY] ep=9/12 elapsed=195.7s (train=192s val=4s full_val=0s data_wait=1s) seg_loss=0.5959 val_loss=0.4250 val_dice=0.7433 wt=0.9304 c1=0.8749 c2=0.7888 c3=0.6613 c4=0.2819 score=0.6030 score_src=patch best=0.6335(patch) since_best=4ep lr=0.001436 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407663018,"data":"[EPOCH-SUMMARY] ep=10/12 elapsed=196.6s (train=192s val=4s full_val=0s data_wait=0s) seg_loss=0.5935 val_loss=0.4133 val_dice=0.7550 wt=0.9302 c1=0.8724 c2=0.7494 c3=0.5755 c4=0.4879 score=0.6017 score_src=patch best=0.6335(patch) since_best=5ep lr=0.000997 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407668265,"data":"[EPOCH-SUMMARY] ep=11/12 elapsed=196.2s (train=192s val=4s full_val=0s data_wait=1s) seg_loss=0.5914 val_loss=0.4334 val_dice=0.7409 wt=0.9379 c1=0.8746 c2=0.7777 c3=0.4666 c4=0.4550 score=0.5998 score_src=patch best=0.6335(patch) since_best=6ep lr=0.000534 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.407673881,"data":"[EPOCH-SUMMARY] ep=12/12 elapsed=196.0s (train=192s val=4s full_val=0s data_wait=0s) seg_loss=0.5903 val_loss=0.5147 val_dice=0.6829 wt=0.9388 c1=0.8729 c2=0.7601 c3=0.2792 c4=0.3149 score=0.5804 score_src=patch best=0.6335(patch) since_best=7ep lr=0.000000 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":2512.408942191,"data":"+ [41.9 min] rm -f /kaggle/working/R1/resume_checkpoint_v18.pt /kaggle/working/R1/best_brats_v18.pt\n"}
+,{"stream_name":"stdout","time":2512.433805019,"data":"+ [41.9 min] /usr/bin/python3 -m src.infer --ckpt /kaggle/working/R1/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --out-dir /kaggle/working/R1/preds --device cuda \n"}
+,{"stream_name":"stdout","time":2512.434816263,"data":"+ [41.9 min] /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R1/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split val --preds /tmp/pkg/ep095_preds/val --out-dir /kaggle/working/R1/features/val --limit 39 \u0026\u0026 /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R1/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split train --preds /tmp/pkg/ep095_preds/train --out-dir /kaggle/working/R1/features/train --limit 60\n"}
+,{"stream_name":"stdout","time":2758.32680485,"data":"{\n"}
+,{"stream_name":"stdout","time":2758.326853765,"data":" \"run\": \"R1\",\n"}
+,{"stream_name":"stdout","time":2758.326862883,"data":" \"flags\": [\n"}
+,{"stream_name":"stdout","time":2758.32686903,"data":"  0,\n"}
+,{"stream_name":"stdout","time":2758.326874492,"data":"  0,\n"}
+,{"stream_name":"stdout","time":2758.326879312,"data":"  0\n"}
+,{"stream_name":"stdout","time":2758.326884255,"data":" ],\n"}
+,{"stream_name":"stdout","time":2758.326900641,"data":" \"seed\": 201,\n"}
+,{"stream_name":"stdout","time":2758.326909181,"data":" \"naming\": false,\n"}
+,{"stream_name":"stdout","time":2758.326913097,"data":" \"cc_bank\": false,\n"}
+,{"stream_name":"stdout","time":2758.326945354,"data":" \"lr\": 0.005,\n"}
+,{"stream_name":"stdout","time":2758.326949285,"data":" \"status\": \"completed\",\n"}
+,{"stream_name":"stdout","time":2758.326954289,"data":" \"epochs\": 12,\n"}
+,{"stream_name":"stdout","time":2758.326958805,"data":" \"updates\": 5280,\n"}
+,{"stream_name":"stdout","time":2758.326962265,"data":" \"nonfinite\": 0,\n"}
+,{"stream_name":"stdout","time":2758.326966076,"data":" \"load_errors\": 0,\n"}
+,{"stream_name":"stdout","time":2758.326969792,"data":" \"script_sha256\": \"9d6ae2d3bfcfd93f1ef1f1736608ce77434deac8a8b2c3ad361f89f513bc0ada\",\n"}
+,{"stream_name":"stdout","time":2758.326973757,"data":" \"init_sha256\": \"c7f3977ebb73e9253e3d2264034cc2bbd95056cf21b511134ad0990625f7a639\",\n"}
+,{"stream_name":"stdout","time":2758.326977526,"data":" \"n_ok\": 39,\n"}
+,{"stream_name":"stdout","time":2758.32698096,"data":" \"n_total\": 39,\n"}
+,{"stream_name":"stdout","time":2758.326985126,"data":" \"train_loss\": [\n"}
+,{"stream_name":"stdout","time":2758.326989526,"data":"  0.6173890930007805,\n"}
+,{"stream_name":"stdout","time":2758.326993063,"data":"  0.625968180054968,\n"}
+,{"stream_name":"stdout","time":2758.326996518,"data":"  0.6196389442140405,\n"}
+,{"stream_name":"stdout","time":2758.326999902,"data":"  0.612624527649446,\n"}
+,{"stream_name":"stdout","time":2758.327003202,"data":"  0.6102492847564546,\n"}
+,{"stream_name":"stdout","time":2758.327006765,"data":"  0.6063186279074713,\n"}
+,{"stream_name":"stdout","time":2758.32701035,"data":"  0.6011384303088892,\n"}
+,{"stream_name":"stdout","time":2758.327014001,"data":"  0.6005391224033453,\n"}
+,{"stream_name":"stdout","time":2758.327017322,"data":"  0.5958545181053606,\n"}
+,{"stream_name":"stdout","time":2758.327020589,"data":"  0.593471836518835,\n"}
+,{"stream_name":"stdout","time":2758.327024074,"data":"  0.5914245710962198,\n"}
+,{"stream_name":"stdout","time":2758.327027539,"data":"  0.5902788337828083\n"}
+,{"stream_name":"stdout","time":2758.32703127,"data":" ],\n"}
+,{"stream_name":"stdout","time":2758.327034645,"data":" \"minutes\": 46.0\n"}
+,{"stream_name":"stdout","time":2758.327038562,"data":"}\n"}
+,{"stream_name":"stdout","time":2758.327047703,"data":"+ [46.0 min] /usr/bin/python3 -m torch.distributed.run --standalone --nproc_per_node=2 -m src.train --config configs/probes/R2.yaml --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --init-from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt\n"}
+,{"stream_name":"stdout","time":5280.392007188,"data":"+ [88.0 min] grep -E 'EPOCH-SUMMARY|INIT|hard-negative' /kaggle/working/R2/train.log | cut -c1-330 || true\n"}
+,{"stream_name":"stdout","time":5280.438965515,"data":"  Train=220  Val=39  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)\n"}
+,{"stream_name":"stdout","time":5280.438996627,"data":"  Hyperparams: LR=0.005  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False\n"}
+,{"stream_name":"stdout","time":5280.439003456,"data":"  [INIT] weights from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt (epoch 95), new: []\n"}
+,{"stream_name":"stdout","time":5280.439015428,"data":"[EPOCH-SUMMARY] ep=1/12 elapsed=242.1s (train=237s val=4s full_val=0s data_wait=27s) seg_loss=1.4318 val_loss=1.2253 val_dice=0.6835 wt=0.9160 c1=0.8095 c2=0.7464 c3=0.7352 c4=0.0000 score=0.4736 score_src=patch best=0.4736(patch) since_best=0ep lr=0.004623 updates=439 skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439064661,"data":"[EPOCH-SUMMARY] ep=2/12 elapsed=202.9s (train=199s val=4s full_val=0s data_wait=1s) seg_loss=1.3770 val_loss=1.3801 val_dice=0.7027 wt=0.9345 c1=0.8620 c2=0.7834 c3=0.7220 c4=0.0000 score=0.5302 score_src=patch best=0.5302(patch) since_best=0ep lr=0.004243 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439091942,"data":"[EPOCH-SUMMARY] ep=3/12 elapsed=203.9s (train=199s val=4s full_val=0s data_wait=1s) seg_loss=1.2727 val_loss=1.4256 val_dice=0.6855 wt=0.9261 c1=0.8192 c2=0.7399 c3=0.7219 c4=0.0000 score=0.5412 score_src=patch best=0.5412(patch) since_best=0ep lr=0.003859 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439101106,"data":"[EPOCH-SUMMARY] ep=4/12 elapsed=203.5s (train=199s val=4s full_val=0s data_wait=1s) seg_loss=1.2310 val_loss=1.1790 val_dice=0.6657 wt=0.8965 c1=0.8644 c2=0.4491 c3=0.8192 c4=0.1962 score=0.5444 score_src=patch best=0.5444(patch) since_best=0ep lr=0.003471 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439106283,"data":"[EPOCH-SUMMARY] ep=5/12 elapsed=204.0s (train=200s val=4s full_val=0s data_wait=1s) seg_loss=1.1618 val_loss=1.3453 val_dice=0.7331 wt=0.9452 c1=0.8806 c2=0.8047 c3=0.6589 c4=0.1827 score=0.5740 score_src=patch best=0.5740(patch) since_best=0ep lr=0.003078 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439113026,"data":"[EPOCH-SUMMARY] ep=6/12 elapsed=203.4s (train=199s val=4s full_val=0s data_wait=0s) seg_loss=1.1262 val_loss=1.1717 val_dice=0.7688 wt=0.9434 c1=0.8529 c2=0.7518 c3=0.7789 c4=0.3848 score=0.5867 score_src=patch best=0.5867(patch) since_best=0ep lr=0.002679 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439117836,"data":"[EPOCH-SUMMARY] ep=7/12 elapsed=203.9s (train=200s val=4s full_val=0s data_wait=1s) seg_loss=1.0948 val_loss=1.0777 val_dice=0.7687 wt=0.9442 c1=0.8862 c2=0.7650 c3=0.7097 c4=0.3996 score=0.5952 score_src=patch best=0.5952(patch) since_best=0ep lr=0.002274 updates=439 skips(oom/nonfinite/grad)=0/0/1 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439122733,"data":"[EPOCH-SUMMARY] ep=8/12 elapsed=203.6s (train=199s val=4s full_val=0s data_wait=1s) seg_loss=1.0590 val_loss=1.2056 val_dice=0.7305 wt=0.9334 c1=0.8894 c2=0.7032 c3=0.6345 c4=0.3386 score=0.6007 score_src=patch best=0.6007(patch) since_best=0ep lr=0.001860 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439127579,"data":"[EPOCH-SUMMARY] ep=9/12 elapsed=203.4s (train=199s val=4s full_val=0s data_wait=1s) seg_loss=1.0420 val_loss=1.0560 val_dice=0.7215 wt=0.9241 c1=0.8719 c2=0.6079 c3=0.8148 c4=0.2837 score=0.5828 score_src=patch best=0.6007(patch) since_best=1ep lr=0.001436 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439132542,"data":"[EPOCH-SUMMARY] ep=10/12 elapsed=203.5s (train=199s val=4s full_val=0s data_wait=1s) seg_loss=0.9929 val_loss=0.9156 val_dice=0.8089 wt=0.9398 c1=0.8602 c2=0.8210 c3=0.8356 c4=0.4719 score=0.6359 score_src=patch best=0.6359(patch) since_best=0ep lr=0.000997 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/3.0/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439137431,"data":"[EPOCH-SUMMARY] ep=11/12 elapsed=204.1s (train=200s val=4s full_val=0s data_wait=1s) seg_loss=0.9659 val_loss=0.9320 val_dice=0.8086 wt=0.9383 c1=0.8706 c2=0.8101 c3=0.8214 c4=0.4892 score=0.6399 score_src=patch best=0.6399(patch) since_best=0ep lr=0.000534 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.439143054,"data":"[EPOCH-SUMMARY] ep=12/12 elapsed=203.8s (train=199s val=4s full_val=0s data_wait=1s) seg_loss=0.9472 val_loss=1.0808 val_dice=0.8133 wt=0.9400 c1=0.8862 c2=0.8356 c3=0.8215 c4=0.4654 score=0.6440 score_src=patch best=0.6440(patch) since_best=0ep lr=0.000000 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":5280.440715307,"data":"+ [88.0 min] rm -f /kaggle/working/R2/resume_checkpoint_v18.pt /kaggle/working/R2/best_brats_v18.pt\n"}
+,{"stream_name":"stdout","time":5280.472917472,"data":"+ [88.0 min] /usr/bin/python3 -m src.infer --ckpt /kaggle/working/R2/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --out-dir /kaggle/working/R2/preds --device cuda \n"}
+,{"stream_name":"stdout","time":5280.474019387,"data":"+ [88.0 min] /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R2/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split val --preds /tmp/pkg/ep095_preds/val --out-dir /kaggle/working/R2/features/val --limit 39 \u0026\u0026 /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R2/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split train --preds /tmp/pkg/ep095_preds/train --out-dir /kaggle/working/R2/features/train --limit 60\n"}
+,{"stream_name":"stdout","time":5503.582199126,"data":"{\n"}
+,{"stream_name":"stdout","time":5503.58223777,"data":" \"run\": \"R2\",\n"}
+,{"stream_name":"stdout","time":5503.582243921,"data":" \"flags\": [\n"}
+,{"stream_name":"stdout","time":5503.58224949,"data":"  0,\n"}
+,{"stream_name":"stdout","time":5503.582254173,"data":"  0,\n"}
+,{"stream_name":"stdout","time":5503.582258686,"data":"  0\n"}
+,{"stream_name":"stdout","time":5503.582263656,"data":" ],\n"}
+,{"stream_name":"stdout","time":5503.58226902,"data":" \"seed\": 202,\n"}
+,{"stream_name":"stdout","time":5503.582275036,"data":" \"naming\": true,\n"}
+,{"stream_name":"stdout","time":5503.582279998,"data":" \"cc_bank\": false,\n"}
+,{"stream_name":"stdout","time":5503.582284969,"data":" \"lr\": 0.005,\n"}
+,{"stream_name":"stdout","time":5503.582290224,"data":" \"status\": \"completed\",\n"}
+,{"stream_name":"stdout","time":5503.582295656,"data":" \"epochs\": 12,\n"}
+,{"stream_name":"stdout","time":5503.582300628,"data":" \"updates\": 5278,\n"}
+,{"stream_name":"stdout","time":5503.582305822,"data":" \"nonfinite\": 2,\n"}
+,{"stream_name":"stdout","time":5503.582311672,"data":" \"load_errors\": 0,\n"}
+,{"stream_name":"stdout","time":5503.582317658,"data":" \"script_sha256\": \"9d6ae2d3bfcfd93f1ef1f1736608ce77434deac8a8b2c3ad361f89f513bc0ada\",\n"}
+,{"stream_name":"stdout","time":5503.582323539,"data":" \"init_sha256\": \"c7f3977ebb73e9253e3d2264034cc2bbd95056cf21b511134ad0990625f7a639\",\n"}
+,{"stream_name":"stdout","time":5503.582329027,"data":" \"n_ok\": 39,\n"}
+,{"stream_name":"stdout","time":5503.582333959,"data":" \"n_total\": 39,\n"}
+,{"stream_name":"stdout","time":5503.582339278,"data":" \"train_loss\": [\n"}
+,{"stream_name":"stdout","time":5503.582344431,"data":"  1.4317765738263488,\n"}
+,{"stream_name":"stdout","time":5503.582349929,"data":"  1.3769925772466443,\n"}
+,{"stream_name":"stdout","time":5503.582355094,"data":"  1.2727124114605513,\n"}
+,{"stream_name":"stdout","time":5503.582359916,"data":"  1.2310246632857755,\n"}
+,{"stream_name":"stdout","time":5503.582377947,"data":"  1.1618128557096827,\n"}
+,{"stream_name":"stdout","time":5503.582382478,"data":"  1.1261960111558438,\n"}
+,{"stream_name":"stdout","time":5503.582386849,"data":"  1.0948067998560251,\n"}
+,{"stream_name":"stdout","time":5503.582391595,"data":"  1.0590479419312693,\n"}
+,{"stream_name":"stdout","time":5503.5823961,"data":"  1.042010638727383,\n"}
+,{"stream_name":"stdout","time":5503.582409918,"data":"  0.9929128461940722,\n"}
+,{"stream_name":"stdout","time":5503.582413755,"data":"  0.965898629210212,\n"}
+,{"stream_name":"stdout","time":5503.582417333,"data":"  0.9472064982761036\n"}
+,{"stream_name":"stdout","time":5503.582420959,"data":" ],\n"}
+,{"stream_name":"stdout","time":5503.582424627,"data":" \"minutes\": 91.7\n"}
+,{"stream_name":"stdout","time":5503.582428247,"data":"}\n"}
+,{"stream_name":"stdout","time":5503.582432419,"data":"+ [91.7 min] /usr/bin/python3 -m torch.distributed.run --standalone --nproc_per_node=2 -m src.train --config configs/probes/R3.yaml --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --init-from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt\n"}
+,{"stream_name":"stdout","time":8072.731570836,"data":"+ [134.5 min] grep -E 'EPOCH-SUMMARY|INIT|hard-negative' /kaggle/working/R3/train.log | cut -c1-330 || true\n"}
+,{"stream_name":"stdout","time":8072.768160551,"data":"  Train=220  Val=39  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)\n"}
+,{"stream_name":"stdout","time":8072.768193113,"data":"  Hyperparams: LR=0.005  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False\n"}
+,{"stream_name":"stdout","time":8072.768198294,"data":"  [INIT] weights from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt (epoch 95), new: []\n"}
+,{"stream_name":"stdout","time":8072.768204488,"data":"[EPOCH-SUMMARY] ep=1/12 elapsed=255.9s (train=251s val=4s full_val=0s data_wait=36s) seg_loss=1.5003 val_loss=1.3137 val_dice=0.6973 wt=0.8937 c1=0.8059 c2=0.6255 c3=0.7689 c4=0.2326 score=0.5476 score_src=patch best=0.5476(patch) since_best=0ep lr=0.004623 updates=439 skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768227774,"data":"[EPOCH-SUMMARY] ep=2/12 elapsed=206.1s (train=202s val=4s full_val=0s data_wait=1s) seg_loss=1.3689 val_loss=1.9310 val_dice=0.6897 wt=0.9059 c1=0.8718 c2=0.7229 c3=0.7468 c4=0.0000 score=0.5496 score_src=patch best=0.5496(patch) since_best=0ep lr=0.004243 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768234936,"data":"[EPOCH-SUMMARY] ep=3/12 elapsed=205.3s (train=201s val=4s full_val=0s data_wait=1s) seg_loss=1.2976 val_loss=1.1971 val_dice=0.7565 wt=0.9255 c1=0.8835 c2=0.7813 c3=0.8149 c4=0.2185 score=0.6064 score_src=patch best=0.6064(patch) since_best=0ep lr=0.003859 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768242188,"data":"[EPOCH-SUMMARY] ep=4/12 elapsed=206.5s (train=202s val=4s full_val=0s data_wait=1s) seg_loss=1.2619 val_loss=1.0644 val_dice=0.7210 wt=0.9381 c1=0.8986 c2=0.5900 c3=0.8048 c4=0.2619 score=0.6126 score_src=patch best=0.6126(patch) since_best=0ep lr=0.003471 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768249098,"data":"[EPOCH-SUMMARY] ep=5/12 elapsed=207.0s (train=203s val=4s full_val=0s data_wait=1s) seg_loss=1.1904 val_loss=0.9732 val_dice=0.7494 wt=0.9298 c1=0.8885 c2=0.6592 c3=0.8151 c4=0.3399 score=0.6030 score_src=patch best=0.6126(patch) since_best=1ep lr=0.003078 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768257294,"data":"[EPOCH-SUMMARY] ep=6/12 elapsed=207.0s (train=203s val=4s full_val=0s data_wait=1s) seg_loss=1.1552 val_loss=1.2137 val_dice=0.6618 wt=0.9265 c1=0.8353 c2=0.4648 c3=0.7227 c4=0.2399 score=0.5364 score_src=patch best=0.6126(patch) since_best=2ep lr=0.002679 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768263311,"data":"[EPOCH-SUMMARY] ep=7/12 elapsed=206.9s (train=203s val=4s full_val=0s data_wait=1s) seg_loss=1.1624 val_loss=1.0502 val_dice=0.7461 wt=0.9340 c1=0.8915 c2=0.6953 c3=0.7580 c4=0.3180 score=0.6024 score_src=patch best=0.6126(patch) since_best=3ep lr=0.002274 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768287208,"data":"[EPOCH-SUMMARY] ep=8/12 elapsed=207.0s (train=203s val=4s full_val=0s data_wait=1s) seg_loss=1.1168 val_loss=1.1969 val_dice=0.6999 wt=0.9237 c1=0.8879 c2=0.5912 c3=0.6457 c4=0.3046 score=0.5849 score_src=patch best=0.6126(patch) since_best=4ep lr=0.001860 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768291256,"data":"[EPOCH-SUMMARY] ep=9/12 elapsed=207.0s (train=203s val=4s full_val=0s data_wait=1s) seg_loss=1.0914 val_loss=1.0499 val_dice=0.7091 wt=0.9231 c1=0.8857 c2=0.5492 c3=0.7962 c4=0.2761 score=0.5838 score_src=patch best=0.6126(patch) since_best=5ep lr=0.001436 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768294447,"data":"[EPOCH-SUMMARY] ep=10/12 elapsed=207.5s (train=203s val=4s full_val=0s data_wait=1s) seg_loss=1.0552 val_loss=1.0053 val_dice=0.7773 wt=0.9268 c1=0.8895 c2=0.7399 c3=0.7562 c4=0.4494 score=0.6137 score_src=patch best=0.6137(patch) since_best=0ep lr=0.000997 updates=439 skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768297541,"data":"[EPOCH-SUMMARY] ep=11/12 elapsed=206.9s (train=203s val=4s full_val=0s data_wait=1s) seg_loss=1.0430 val_loss=1.0866 val_dice=0.7259 wt=0.9335 c1=0.8768 c2=0.6126 c3=0.7769 c4=0.3072 score=0.5952 score_src=patch best=0.6137(patch) since_best=1ep lr=0.000534 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.768301021,"data":"[EPOCH-SUMMARY] ep=12/12 elapsed=207.5s (train=203s val=4s full_val=0s data_wait=2s) seg_loss=1.0151 val_loss=0.9817 val_dice=0.8050 wt=0.9329 c1=0.8712 c2=0.8006 c3=0.7871 c4=0.5152 score=0.6412 score_src=patch best=0.6412(patch) since_best=0ep lr=0.000000 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB\n"}
+,{"stream_name":"stdout","time":8072.769568598,"data":"+ [134.5 min] rm -f /kaggle/working/R3/resume_checkpoint_v18.pt /kaggle/working/R3/best_brats_v18.pt\n"}
+,{"stream_name":"stdout","time":8072.79635465,"data":"+ [134.5 min] /usr/bin/python3 -m src.infer --ckpt /kaggle/working/R3/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --out-dir /kaggle/working/R3/preds --device cuda \n"}
+,{"stream_name":"stdout","time":8072.797351396,"data":"+ [134.5 min] /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R3/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split val --preds /tmp/pkg/ep095_preds/val --out-dir /kaggle/working/R3/features/val --limit 39 \u0026\u0026 /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R3/snapshots/ep012.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split train --preds /tmp/pkg/ep095_preds/train --out-dir /kaggle/working/R3/features/train --limit 60\n"}
+,{"stream_name":"stdout","time":8289.804788503,"data":"{\n"}
+,{"stream_name":"stdout","time":8289.804859064,"data":" \"run\": \"R3\",\n"}
+,{"stream_name":"stdout","time":8289.804867758,"data":" \"flags\": [\n"}
+,{"stream_name":"stdout","time":8289.804874595,"data":"  0,\n"}
+,{"stream_name":"stdout","time":8289.804880384,"data":"  0,\n"}
+,{"stream_name":"stdout","time":8289.804885464,"data":"  0\n"}
+,{"stream_name":"stdout","time":8289.804890297,"data":" ],\n"}
+,{"stream_name":"stdout","time":8289.804895253,"data":" \"seed\": 203,\n"}
+,{"stream_name":"stdout","time":8289.804906373,"data":" \"naming\": true,\n"}
+,{"stream_name":"stdout","time":8289.804922135,"data":" \"cc_bank\": true,\n"}
+,{"stream_name":"stdout","time":8289.804925371,"data":" \"lr\": 0.005,\n"}
+,{"stream_name":"stdout","time":8289.804929178,"data":" \"status\": \"completed\",\n"}
+,{"stream_name":"stdout","time":8289.804949783,"data":" \"epochs\": 12,\n"}
+,{"stream_name":"stdout","time":8289.804954535,"data":" \"updates\": 5278,\n"}
+,{"stream_name":"stdout","time":8289.804958918,"data":" \"nonfinite\": 2,\n"}
+,{"stream_name":"stdout","time":8289.804963347,"data":" \"load_errors\": 0,\n"}
+,{"stream_name":"stdout","time":8289.8049683,"data":" \"script_sha256\": \"9d6ae2d3bfcfd93f1ef1f1736608ce77434deac8a8b2c3ad361f89f513bc0ada\",\n"}
+,{"stream_name":"stdout","time":8289.804972517,"data":" \"init_sha256\": \"c7f3977ebb73e9253e3d2264034cc2bbd95056cf21b511134ad0990625f7a639\",\n"}
+,{"stream_name":"stdout","time":8289.804976435,"data":" \"n_ok\": 39,\n"}
+,{"stream_name":"stdout","time":8289.804979933,"data":" \"n_total\": 39,\n"}
+,{"stream_name":"stdout","time":8289.804983875,"data":" \"train_loss\": [\n"}
+,{"stream_name":"stdout","time":8289.804987763,"data":"  1.5003248920201713,\n"}
+,{"stream_name":"stdout","time":8289.804991655,"data":"  1.3689059219577095,\n"}
+,{"stream_name":"stdout","time":8289.804995658,"data":"  1.2976397290148518,\n"}
+,{"stream_name":"stdout","time":8289.805000043,"data":"  1.2618999714201147,\n"}
+,{"stream_name":"stdout","time":8289.805004098,"data":"  1.1903901705010371,\n"}
+,{"stream_name":"stdout","time":8289.805007522,"data":"  1.15518728623336,\n"}
+,{"stream_name":"stdout","time":8289.805011137,"data":"  1.1624450669369915,\n"}
+,{"stream_name":"stdout","time":8289.80501476,"data":"  1.1168383455411954,\n"}
+,{"stream_name":"stdout","time":8289.805018592,"data":"  1.0913982555947521,\n"}
+,{"stream_name":"stdout","time":8289.805022555,"data":"  1.0551970510792352,\n"}
+,{"stream_name":"stdout","time":8289.805026441,"data":"  1.0430207276886159,\n"}
+,{"stream_name":"stdout","time":8289.805029918,"data":"  1.0151121472093192\n"}
+,{"stream_name":"stdout","time":8289.805033765,"data":" ],\n"}
+,{"stream_name":"stdout","time":8289.805039279,"data":" \"minutes\": 138.1\n"}
+,{"stream_name":"stdout","time":8289.805043727,"data":"}\n"}
+,{"stream_name":"stdout","time":8289.80504833,"data":"+ [138.1 min] du -sh /kaggle/working\n"}
+,{"stream_name":"stdout","time":8289.824163164,"data":"440M\t/kaggle/working\n"}
+,{"stream_name":"stdout","time":8289.82514978,"data":"PROBES_DONE kind=2A minutes=138.1\n"}
+,{"stream_name":"stderr","time":8292.9388624,"data":"/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\\|'\n"}
+,{"stream_name":"stderr","time":8292.93892487,"data":"  cells[i][c] = re.sub('\\\\\\\\\\|', '|', cell)\n"}
+,{"stream_name":"stderr","time":8293.260518534,"data":"/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\\_'\n"}
+,{"stream_name":"stderr","time":8293.260598637,"data":"  text = re.sub(r'_', '\\_', text) # Escape underscores in display text\n"}
+,{"stream_name":"stderr","time":8294.576333946,"data":"[NbConvertApp] Converting notebook __script__.ipynb to html\n"}
+,{"stream_name":"stderr","time":8295.784737972,"data":"[NbConvertApp] Writing 314342 bytes to __results__.html\n"}
+]

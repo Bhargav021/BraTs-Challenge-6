@@ -1,0 +1,231 @@
+
+====================================================================================================
+  SESSION START 2026-12-25T04:35:19Z  pid=158  (lines above this marker are from earlier sessions of this run)
+====================================================================================================
+  [ALIGN-CHECK b0] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | 0-bg norm | no-hole postprocess | 6-region F1/global Dice/NSD | combined_score
+  [EXCLUDE] configured=['BraTS-PED-00024-000.pt', 'BraTS-PED-00098-000.pt'] matched=0 []
+  [SPLITS] Loaded locked split /tmp/smoke_split.json (train=48, val=52)
+  Train=48  Val=52  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)
+  [ENCODING v2] BraTS-PED-00001-000.pt: image=(4, 228, 216, 155) torch.float16 clahe=[] | label=(228, 216, 155) torch.uint8 range=[0,4]
+  [ENCODING v2] BraTS-PED-00032-000.pt: image=(4, 150, 195, 155) torch.float16 clahe=[] | label=(150, 195, 155) torch.uint8 range=[0,4]
+  [ENCODING v2] BraTS-PED-00061-000.pt: image=(4, 167, 189, 151) torch.float16 clahe=[] | label=(167, 189, 151) torch.uint8 range=[0,3]
+  [ENCODING v2] BraTS-PED-00002-000.pt: image=(4, 193, 181, 155) torch.float16 clahe=[] | label=(193, 181, 155) torch.uint8 range=[0,4]
+
+  Flags: sigmoid=True  et_branch=False  consistency=False  curriculum=False
+  Hyperparams: LR=0.001  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False
+  [CacheRAM] capped 100.0→19.1 GB (70% of 27.3 GB free)
+  [Train Dataset]
+Dataset: 48 scans, 48 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  [Val Dataset]
+Dataset: 1 scans, 1 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  DataLoader[train] workers=1 threads/worker=1 persistent=True prefetch=2 sampler=shard ✓
+  DataLoader[val] workers=0 (main process)
+
+  Train=24 batches  Val=1 batches
+  Params: 102.35M
+  Recipe=b0  model=ResEncUNet  opt=SGD  loss=NnUNetLoss  LR=0.001 (poly 0.9)  GRAD_CLIP=12.0  WT_LOSS_W=0.0  gate=False
+  [E] 224 encoder tensors from /kaggle/input/datasets/lbhargav0914/resencl-openmind-mae/checkpoint_final.pth
+
+  Start ep=1→6  │  cache=v2  │  CombScore = evaluate.checkpoint_score: mean over 6 regions of mean(F1, global Dice, global NSD), both-empty not scored (d018_strict_f1ckpt_gdice_gnsd+pp_d019)
+  BATCH_SIZE=1  ACCUM_STEPS=1  ranks=2  (effective batch=2)  │  full-val every 0 ep (best ckpt = best full-val CombScore)
+  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement
+  Floor (informational): WT_recall≥0.6  AND  c1..c4 Dice>0.0 when present  │  ET_LABEL=1  NET_LABEL=2  CC_LABEL=3  ED_LABEL=4  TC_LABELS=(1, 2, 3)
+  CE class weights: none (nnU-Net)  │  WT_W=0.0  CLS_W=1.0
+  [E] ep=1: decoder only, lr=1.00e-03
+[train] ep=1/6 batch=1/24 bs=1 loss=3.1918 gn=1.70 ema=1.70 lr=1.00e-03 elapsed=8.4s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.9/1.7/3.8GB
+[train] ep=1/6 batch=20/24 bs=1 loss=2.6644 gn=1.49 ema=1.67 lr=1.00e-03 elapsed=19.7s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.9/4.0/3.8GB
+[train] ep=1/6 batch=24/24 bs=1 loss=2.4487 gn=1.41 ema=1.65 lr=1.00e-03 elapsed=22.0s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.9/4.0/3.8GB
+[ACT] ep=1 act_max=10.4 headroom=6290.0x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   1  │  SegLoss=2.9058  │  LR(next)=0.0010000  │  GradNorm(mean)=1.622  GN_EMA=1.647  │  updates=24  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=18  mean=3662  med=118  p10=2  below_floor=50%
+  [ET audit] N=19  mean=13508  med=6649
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.1020  Recall=0.7724  Prec=0.0546   
+    TC    Dice=0.0756  Recall=0.4254  Prec=0.0415
+    c1/ET    Dice=0.0201  Rec=0.2733  Prec=0.0105  Brier=0.0761  ECE=0.2273   
+    c2/NET   Dice=0.0103  Rec=0.0368  Prec=0.0060
+    c3/CC    Dice=0.0362  Rec=0.1081  Prec=0.0218  Brier=0.0533  ECE=0.1393
+    c4/ED    Dice=0.0261  Rec=0.3358  Prec=0.0136  Brier=0.0984  ECE=0.2504
+    c4-Confidence H=1.3985  unc_frac=1.000
+    FP/case=7.00  LesionRec=0.500  NSD=0.308
+    SizeDice small=0.000  med=-1.000  large=0.102
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.1020  Recall=0.7724  Prec=0.0546   
+    TC    Dice=0.0791  Rec=0.3750  Prec=0.0442
+    c1/ET=0.0204  c2/NET=0.0000  c3/CC=0.0356  c4/ED=0.0250
+    CombScore=0.2680  Floor=✗  FP/case=0.00  LesionRec=0.500  NSD=0.308
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=1] train hits=2 misses=24 evictions=0 entries=24 size=1.288GB | val hits=1 misses=1 evictions=0
+  New best WT prec: 0.0546
+  ✓ Best Score=0.2680  WT_rec=0.7724  c1=0.0204  c3/ET=0.0356
+  Floor not met (WT_rec=0.772 c1=0.020 c2=0.000 c3=0.036 c4=0.025)
+[EPOCH-SUMMARY] ep=1/6 elapsed=48.9s (train=22s val=26s full_val=0s data_wait=0s) seg_loss=2.9058 val_loss=2.7409 val_dice=0.0437 wt=0.1020 c1=0.0204 c2=0.0000 c3=0.0356 c4=0.0250 score=0.2680 score_src=patch best=0.2680(patch) since_best=0ep lr=0.001000 updates=24 skips(oom/nonfinite/grad)=0/0/0 vram=0.8/4.0/3.8GB
+  [ckpt-local] ep=1  457.7 MB
+  [E] ep=2: whole network, lr=1.00e-03
+[train] ep=2/6 batch=1/24 bs=1 loss=2.3995 gn=1.81 ema=1.65 lr=1.00e-03 elapsed=1.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.0/3.7GB
+[train] ep=2/6 batch=20/24 bs=1 loss=1.5678 gn=2.17 ema=1.93 lr=1.00e-03 elapsed=13.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=2/6 batch=24/24 bs=1 loss=1.4086 gn=1.35 ema=1.95 lr=1.00e-03 elapsed=15.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[ACT] ep=2 act_max=9.5 headroom=6889.5x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   2  │  SegLoss=1.8740  │  LR(next)=0.0010000  │  GradNorm(mean)=2.253  GN_EMA=1.950  │  updates=24  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=17  mean=3810  med=221  p10=3  below_floor=47%
+  [ET audit] N=19  mean=12996  med=7781
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0214  Recall=0.0127  Prec=0.0678  ↓
+    TC    Dice=0.0117  Recall=0.0066  Prec=0.0497
+    c1/ET    Dice=0.0061  Rec=0.0040  Prec=0.0126  Brier=0.0180  ECE=0.0747  ↓
+    c2/NET   Dice=0.0010  Rec=0.0006  Prec=0.0086
+    c3/CC    Dice=0.0042  Rec=0.0023  Prec=0.0290  Brier=0.0259  ECE=0.0452
+    c4/ED    Dice=0.0105  Rec=0.0070  Prec=0.0209  Brier=0.0225  ECE=0.0692
+    c4-Confidence H=0.9742  unc_frac=0.904
+    FP/case=17047.00  LesionRec=0.500  NSD=0.009
+    SizeDice small=0.000  med=-1.000  large=0.000
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  ↓
+    TC    Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c1/ET=0.0000  c2/NET=0.0000  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.0000  Floor=✗  FP/case=0.00  LesionRec=0.000  NSD=0.000
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=2] train hits=24 misses=0 evictions=0 entries=24 size=1.288GB | val hits=1 misses=0 evictions=0
+  Floor not met (WT_rec=0.000 c1=0.000 c2=0.000 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=2/6 elapsed=22.7s (train=16s val=7s full_val=0s data_wait=0s) seg_loss=1.8740 val_loss=1.4794 val_dice=0.0000 wt=0.0000 c1=0.0000 c2=0.0000 c3=0.0000 c4=0.0000 score=0.0000 score_src=patch best=0.2680(patch) since_best=1ep lr=0.001000 updates=24 skips(oom/nonfinite/grad)=0/0/0 vram=1.2/4.3/4.0GB
+  [ckpt-local] ep=2  819.0 MB
+  [E] ep=3: poly, lr=1.00e-03
+[train] ep=3/6 batch=1/24 bs=1 loss=1.3718 gn=1.04 ema=1.92 lr=1.00e-03 elapsed=1.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=3/6 batch=20/24 bs=1 loss=1.1425 gn=1.35 ema=1.77 lr=1.00e-03 elapsed=12.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=3/6 batch=24/24 bs=1 loss=1.1462 gn=1.12 ema=1.69 lr=1.00e-03 elapsed=15.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[ACT] ep=3 act_max=12.3 headroom=5326.9x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   3  │  SegLoss=1.2571  │  LR(next)=0.0007719  │  GradNorm(mean)=1.486  GN_EMA=1.693  │  updates=24  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=18  mean=3917  med=333  p10=2  below_floor=50%
+  [ET audit] N=19  mean=14338  med=7443
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  ↓
+    TC    Dice=0.0000  Recall=0.0000  Prec=0.0000
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0089  ECE=0.0044  ↓
+    c2/NET   Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0207  ECE=0.0087
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0136  ECE=0.0021
+    c4-Confidence H=0.4571  unc_frac=0.385
+    FP/case=0.00  LesionRec=0.000  NSD=0.000
+    SizeDice small=0.000  med=-1.000  large=0.000
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  →
+    TC    Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c1/ET=0.0000  c2/NET=0.0000  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.0000  Floor=✗  FP/case=0.00  LesionRec=0.000  NSD=0.000
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=3] train hits=24 misses=0 evictions=0 entries=24 size=1.288GB | val hits=1 misses=0 evictions=0
+  Floor not met (WT_rec=0.000 c1=0.000 c2=0.000 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=3/6 elapsed=17.3s (train=15s val=2s full_val=0s data_wait=0s) seg_loss=1.2571 val_loss=1.2130 val_dice=0.0000 wt=0.0000 c1=0.0000 c2=0.0000 c3=0.0000 c4=0.0000 score=0.0000 score_src=patch best=0.2680(patch) since_best=2ep lr=0.000772 updates=24 skips(oom/nonfinite/grad)=0/0/0 vram=1.2/4.3/4.0GB
+  [ckpt-local] ep=3  819.0 MB
+[train] ep=4/6 batch=1/24 bs=1 loss=1.2042 gn=1.22 ema=1.68 lr=7.72e-04 elapsed=1.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=4/6 batch=20/24 bs=1 loss=1.0552 gn=0.95 ema=1.44 lr=7.72e-04 elapsed=12.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=4/6 batch=24/24 bs=1 loss=1.3155 gn=1.73 ema=1.45 lr=7.72e-04 elapsed=15.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[ACT] ep=4 act_max=15.2 headroom=4313.0x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   4  │  SegLoss=1.1283  │  LR(next)=0.0005359  │  GradNorm(mean)=1.214  GN_EMA=1.445  │  updates=24  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=19  mean=3710  med=68  p10=2  below_floor=53%
+  [ET audit] N=19  mean=14010  med=9987
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  →
+    TC    Dice=0.0000  Recall=0.0000  Prec=0.0000
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0086  ECE=0.0040  →
+    c2/NET   Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0204  ECE=0.0164
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0133  ECE=0.0094
+    c4-Confidence H=0.5073  unc_frac=0.489
+    FP/case=0.00  LesionRec=0.000  NSD=0.000
+    SizeDice small=0.000  med=-1.000  large=0.000
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  →
+    TC    Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c1/ET=0.0000  c2/NET=0.0000  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.0000  Floor=✗  FP/case=0.00  LesionRec=0.000  NSD=0.000
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=4] train hits=24 misses=0 evictions=0 entries=24 size=1.288GB | val hits=1 misses=0 evictions=0
+  Floor not met (WT_rec=0.000 c1=0.000 c2=0.000 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=4/6 elapsed=17.3s (train=15s val=2s full_val=0s data_wait=0s) seg_loss=1.1283 val_loss=1.1629 val_dice=0.0000 wt=0.0000 c1=0.0000 c2=0.0000 c3=0.0000 c4=0.0000 score=0.0000 score_src=patch best=0.2680(patch) since_best=3ep lr=0.000536 updates=24 skips(oom/nonfinite/grad)=0/0/0 vram=1.2/4.3/4.0GB
+  [ckpt-local] ep=4  819.0 MB
+[train] ep=5/6 batch=1/24 bs=1 loss=1.0438 gn=0.70 ema=1.42 lr=5.36e-04 elapsed=1.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=5/6 batch=20/24 bs=1 loss=1.0570 gn=1.77 ema=1.33 lr=5.36e-04 elapsed=12.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=5/6 batch=24/24 bs=1 loss=1.0332 gn=1.07 ema=1.31 lr=5.36e-04 elapsed=15.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[ACT] ep=5 act_max=16.9 headroom=3871.0x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   5  │  SegLoss=1.0891  │  LR(next)=0.0002872  │  GradNorm(mean)=1.155  GN_EMA=1.314  │  updates=24  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=19  mean=3536  med=68  p10=2  below_floor=53%
+  [ET audit] N=19  mean=13223  med=9984
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  →
+    TC    Dice=0.0000  Recall=0.0000  Prec=0.0000
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0085  ECE=0.0048  →
+    c2/NET   Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0206  ECE=0.0171
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0127  ECE=0.0100
+    c4-Confidence H=0.7771  unc_frac=0.781
+    FP/case=0.00  LesionRec=0.000  NSD=0.000
+    SizeDice small=0.000  med=-1.000  large=0.000
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  →
+    TC    Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c1/ET=0.0000  c2/NET=0.0000  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.0000  Floor=✗  FP/case=0.00  LesionRec=0.000  NSD=0.000
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=5] train hits=24 misses=0 evictions=0 entries=24 size=1.288GB | val hits=1 misses=0 evictions=0
+
+  ══ TREND (last 5) ══════════════════════════════════════════════════════════
+    Ep     SegL     RWT     PWT   WTRec      c1   c3/ET      c4   Score    NSD    ET_b  GN_EMA
+     1   2.9058   0.102   0.102   0.772   0.020   0.036   0.025   0.268   0.308     N/A   1.647
+     2   1.8740   0.021   0.000   0.000   0.000   0.000   0.000   0.000   0.000     N/A   1.950
+     3   1.2571   0.000   0.000   0.000   0.000   0.000   0.000   0.000   0.000     N/A   1.693
+     4   1.1283   0.000   0.000   0.000   0.000   0.000   0.000   0.000   0.000     N/A   1.445
+     5   1.0891   0.000   0.000   0.000   0.000   0.000   0.000   0.000   0.000     N/A   1.314
+
+  Floor not met (WT_rec=0.000 c1=0.000 c2=0.000 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=5/6 elapsed=17.3s (train=15s val=2s full_val=0s data_wait=0s) seg_loss=1.0891 val_loss=1.1440 val_dice=0.0000 wt=0.0000 c1=0.0000 c2=0.0000 c3=0.0000 c4=0.0000 score=0.0000 score_src=patch best=0.2680(patch) since_best=4ep lr=0.000287 updates=24 skips(oom/nonfinite/grad)=0/0/0 vram=1.2/4.3/4.0GB
+  [ckpt-local] ep=5  819.0 MB
+[train] ep=6/6 batch=1/24 bs=1 loss=1.0928 gn=1.71 ema=1.33 lr=2.87e-04 elapsed=1.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=6/6 batch=20/24 bs=1 loss=1.0343 gn=0.52 ema=1.24 lr=2.87e-04 elapsed=12.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[train] ep=6/6 batch=24/24 bs=1 loss=1.0597 gn=1.06 ema=1.19 lr=2.87e-04 elapsed=15.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=1.3/4.3/4.0GB
+[ACT] ep=6 act_max=16.5 headroom=3973.7x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   6  │  SegLoss=1.0548  │  LR(next)=0.0000000  │  GradNorm(mean)=1.139  GN_EMA=1.188  │  updates=24  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=18  mean=4084  med=348  p10=2  below_floor=50%
+  [ET audit] N=19  mean=15417  med=7622
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  →
+    TC    Dice=0.0000  Recall=0.0000  Prec=0.0000
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0081  ECE=0.0035  →
+    c2/NET   Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0197  ECE=0.0159
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0121  ECE=0.0086
+    c4-Confidence H=1.0672  unc_frac=0.930
+    FP/case=0.00  LesionRec=0.000  NSD=0.000
+    SizeDice small=0.000  med=-1.000  large=0.000
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.0000  Recall=0.0000  Prec=0.0000  →
+    TC    Dice=0.0000  Rec=0.0000  Prec=0.0000
+    c1/ET=0.0000  c2/NET=0.0000  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.0000  Floor=✗  FP/case=0.00  LesionRec=0.000  NSD=0.000
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=6] train hits=24 misses=0 evictions=0 entries=24 size=1.288GB | val hits=1 misses=0 evictions=0
+  Floor not met (WT_rec=0.000 c1=0.000 c2=0.000 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=6/6 elapsed=17.5s (train=15s val=2s full_val=0s data_wait=0s) seg_loss=1.0548 val_loss=1.0754 val_dice=0.0000 wt=0.0000 c1=0.0000 c2=0.0000 c3=0.0000 c4=0.0000 score=0.0000 score_src=patch best=0.2680(patch) since_best=5ep lr=0.000000 updates=24 skips(oom/nonfinite/grad)=0/0/0 vram=1.2/4.3/4.0GB
+  [ckpt-local] ep=6  819.0 MB
+
+  ══ COMPLETE ══  Best=0.2680  WT=0.1020  TC=0.0791

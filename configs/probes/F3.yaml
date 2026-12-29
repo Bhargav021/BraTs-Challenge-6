@@ -1,0 +1,21 @@
+# F3: factorial fine-tune S=0 L=1 P=0. Fixed by docs/PROBE-PROTOCOL.md section 5; do not edit after the freeze.
+recipe: b0
+cache: v2
+data_dir: /kaggle/input/brats-cache-v2-a0
+splits_file: configs/splits.json
+batch_size: 1
+accum_steps: 1
+num_workers: 1
+no_early_stopping: true
+embed_analysis_every: 0
+prob_map_interval: 0
+full_val_interval: 0      # no in-training val: the last epoch is scored offline (protocol rule 2)
+patches_per_scan_val: 1
+patch_val_cases: 2        # log only
+output_dir: /kaggle/working/F3
+init_from: SET_BY_KERNEL    # b0-snapshots-50-100/ep095.pt
+epochs: 12
+snapshot_every: 12
+lr: 0.005
+seed: 103
+absent_dice: true

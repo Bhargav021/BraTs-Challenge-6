@@ -1,0 +1,50 @@
+[{"stream_name":"stdout","time":3.703590997,"data":"+ [0.0 min] nvidia-smi -L; nproc; free -g | head -2\n"}
+,{"stream_name":"stdout","time":3.7352623659999997,"data":"GPU 0: Tesla T4 (UUID: GPU-5f50ce10-560f-2ea0-bc63-926943d893ed)\n"}
+,{"stream_name":"stdout","time":3.735289979,"data":"GPU 1: Tesla T4 (UUID: GPU-ca403607-7e68-e44f-c04f-059ba84a0ed1)\n"}
+,{"stream_name":"stdout","time":3.744236282,"data":"4\n"}
+,{"stream_name":"stdout","time":3.765640106,"data":"               total        used        free      shared  buff/cache   available\n"}
+,{"stream_name":"stdout","time":3.765665405,"data":"Mem:              31           1          25           0           5          29\n"}
+,{"stream_name":"stdout","time":12.353779646,"data":"+ [0.2 min] /usr/bin/python3 -m torch.distributed.run --standalone --nproc_per_node=2 -m src.train --config configs/probes/R3.yaml --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --init-from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt --epochs 1 --snapshot-every 1 --patches-per-scan-train 1\n"}
+,{"stream_name":"stdout","time":206.105001802,"data":"+ [3.4 min] grep -E 'EPOCH-SUMMARY|INIT|hard-negative' /kaggle/working/R3/train.log | cut -c1-330 || true\n"}
+,{"stream_name":"stdout","time":206.114023765,"data":"  Train=220  Val=39  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)\n"}
+,{"stream_name":"stdout","time":206.114078923,"data":"  Hyperparams: LR=0.005  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False\n"}
+,{"stream_name":"stdout","time":206.114087063,"data":"  [INIT] weights from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt (epoch 95), new: []\n"}
+,{"stream_name":"stdout","time":206.114092212,"data":"[EPOCH-SUMMARY] ep=1/1 elapsed=157.1s (train=151s val=5s full_val=0s data_wait=88s) seg_loss=1.6122 val_loss=1.4155 val_dice=0.6759 wt=0.8976 c1=0.8367 c2=0.6176 c3=0.6980 c4=0.1543 score=0.4759 score_src=patch best=0.4759(patch) since_best=0ep lr=0.000000 updates=109 skips(oom/nonfinite/grad)=0/0/1 vram=0.4/2.7/2.7GB\n"}
+,{"stream_name":"stdout","time":206.115338418,"data":"+ [3.4 min] rm -f /kaggle/working/R3/resume_checkpoint_v18.pt /kaggle/working/R3/best_brats_v18.pt\n"}
+,{"stream_name":"stdout","time":206.137292415,"data":"+ [3.4 min] /usr/bin/python3 -m src.infer --ckpt /kaggle/working/R3/snapshots/ep001.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --out-dir /kaggle/working/R3/preds --device cuda --limit 2\n"}
+,{"stream_name":"stdout","time":206.138108133,"data":"+ [3.4 min] /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R3/snapshots/ep001.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split val --preds /tmp/pkg/ep095_preds/val --out-dir /kaggle/working/R3/features/val --limit 2 \u0026\u0026 /usr/bin/python3 -m src.probe_features --ckpt /kaggle/working/R3/snapshots/ep001.pt --splits configs/splits.json --data-dir /kaggle/input/datasets/lbhargav0914/brats-cache-v2-a0 --split train --preds /tmp/pkg/ep095_preds/train --out-dir /kaggle/working/R3/features/train --limit 2\n"}
+,{"stream_name":"stdout","time":226.711510771,"data":"{\n"}
+,{"stream_name":"stdout","time":226.711549824,"data":" \"run\": \"R3\",\n"}
+,{"stream_name":"stdout","time":226.711556337,"data":" \"flags\": [\n"}
+,{"stream_name":"stdout","time":226.711561983,"data":"  0,\n"}
+,{"stream_name":"stdout","time":226.711567021,"data":"  0,\n"}
+,{"stream_name":"stdout","time":226.71157135,"data":"  0\n"}
+,{"stream_name":"stdout","time":226.711576262,"data":" ],\n"}
+,{"stream_name":"stdout","time":226.711580482,"data":" \"seed\": 203,\n"}
+,{"stream_name":"stdout","time":226.711584426,"data":" \"naming\": true,\n"}
+,{"stream_name":"stdout","time":226.711618385,"data":" \"cc_bank\": true,\n"}
+,{"stream_name":"stdout","time":226.71162339,"data":" \"lr\": 0.005,\n"}
+,{"stream_name":"stdout","time":226.711627503,"data":" \"status\": \"completed\",\n"}
+,{"stream_name":"stdout","time":226.711631441,"data":" \"epochs\": 1,\n"}
+,{"stream_name":"stdout","time":226.711635114,"data":" \"updates\": 109,\n"}
+,{"stream_name":"stdout","time":226.711638834,"data":" \"nonfinite\": 1,\n"}
+,{"stream_name":"stdout","time":226.711642501,"data":" \"load_errors\": 0,\n"}
+,{"stream_name":"stdout","time":226.711725949,"data":" \"script_sha256\": \"9d6ae2d3bfcfd93f1ef1f1736608ce77434deac8a8b2c3ad361f89f513bc0ada\",\n"}
+,{"stream_name":"stdout","time":226.711732454,"data":" \"init_sha256\": \"c7f3977ebb73e9253e3d2264034cc2bbd95056cf21b511134ad0990625f7a639\",\n"}
+,{"stream_name":"stdout","time":226.7117371,"data":" \"n_ok\": 2,\n"}
+,{"stream_name":"stdout","time":226.711741248,"data":" \"n_total\": 2,\n"}
+,{"stream_name":"stdout","time":226.711745496,"data":" \"train_loss\": [\n"}
+,{"stream_name":"stdout","time":226.711749577,"data":"  1.6122052335957868\n"}
+,{"stream_name":"stdout","time":226.711754061,"data":" ],\n"}
+,{"stream_name":"stdout","time":226.711758043,"data":" \"minutes\": 3.8\n"}
+,{"stream_name":"stdout","time":226.711762182,"data":"}\n"}
+,{"stream_name":"stdout","time":226.71176618,"data":"+ [3.8 min] du -sh /kaggle/working\n"}
+,{"stream_name":"stdout","time":226.717600411,"data":"121M\t/kaggle/working\n"}
+,{"stream_name":"stdout","time":226.717771561,"data":"PROBES_DONE kind=smoke2 minutes=3.8\n"}
+,{"stream_name":"stderr","time":229.180543826,"data":"/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\\|'\n"}
+,{"stream_name":"stderr","time":229.180594211,"data":"  cells[i][c] = re.sub('\\\\\\\\\\|', '|', cell)\n"}
+,{"stream_name":"stderr","time":229.450648867,"data":"/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\\_'\n"}
+,{"stream_name":"stderr","time":229.45068291,"data":"  text = re.sub(r'_', '\\_', text) # Escape underscores in display text\n"}
+,{"stream_name":"stderr","time":230.277935933,"data":"[NbConvertApp] Converting notebook __script__.ipynb to html\n"}
+,{"stream_name":"stderr","time":231.355389013,"data":"[NbConvertApp] Writing 314346 bytes to __results__.html\n"}
+]

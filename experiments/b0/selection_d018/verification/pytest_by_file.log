@@ -1,0 +1,30 @@
+== test_evaluate_strict 22:31
+14 passed in 0.79s
+== test_evaluate 22:31
+24 passed in 0.99s
+== test_paired 22:31
+2 passed in 0.02s
+== test_diagnose 22:31
+21 passed in 0.49s
+== test_b0 22:31
+FAILED eval-tests/test_b0.py::test_startup_self_check_passes_under_b0 - Asser...
+1 failed, 23 passed in 5.90s
+== test_infer 22:31
+17 passed in 23.09s
+== test_bratsv18_pure_python 22:32
+6 passed in 0.23s
+== test_bratsv18 22:32
+36 passed, 1 warning in 89.63s (0:01:29)
+== test_bratsv18_v2 22:33
+55 passed, 1 skipped in 131.29s (0:02:11)
+== test_bratsv18_ddp 22:35
+E         E1221 22:37:54.004000 325785 .venv-eval/lib/python3.12/site-packages/torch/distributed/elastic/multiprocessing/api.py:1002] failed (exitcode: 1) local_rank: 0 (pid: 325791) of binary: /home/bhargav/BraTS2025/BraTs-Challenge-6/.venv-eval/bin/python
+FAILED eval-tests/test_bratsv18_ddp.py::test_ddp_main_two_ranks_rank0_owns_logs_and_checkpoints[b0]
+1 failed, 20 passed in 155.62s (0:02:35)
+== rerun after fixing the self-check fixture (64 -> 512 voxels; D-019 WT filter 200 deleted it) 22:39
+== test_b0
+24 passed in 4.59s
+== test_bratsv18_ddp
+21 passed in 170.61s (0:02:50)
+test_bratsv18: 36 passed, 1 warning in 82.23s (0:01:22)
+test_b0: 24 passed in 5.72s

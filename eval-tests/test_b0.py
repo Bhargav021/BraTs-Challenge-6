@@ -172,7 +172,7 @@ def test_postprocess_merges_small_subclass_specks(b0, monkeypatch):
     lbl = torch.zeros(1, 24, 24, 24, dtype=torch.long)
     lbl[0, 4:16, 4:16, 4:16] = B.NET_LABEL
     lbl[0, 5:7, 5:7, 5:7] = B.ET_LABEL                        # 8-voxel ET speck inside NET -> NET
-    lbl[0, 10:14, 10:14, 10:14] = B.ET_LABEL                  # 64-voxel ET lesion -> kept
+    lbl[0, 9:14, 9:14, 9:14] = B.ET_LABEL                     # 125-voxel ET lesion -> kept (D-019 ET threshold 100)
     lbl[0, 16:18, 4:6, 4:6] = B.ED_LABEL                      # 8-voxel ED speck on the NET border -> NET
     probs = F.one_hot(lbl, 5).permute(0, 4, 1, 2, 3).float()
     want = lbl.clone()
@@ -181,6 +181,48 @@ def test_postprocess_merges_small_subclass_specks(b0, monkeypatch):
     assert torch.equal(B.postprocess(probs, already_probs=True)[0], want)
     monkeypatch.setattr(B, "RECIPE", "v18")
     assert torch.equal(B.postprocess(probs, already_probs=True)[0], lbl)   # v18 output unchanged
+
+
+def test_postprocess_labels_net_rule_and_class_volume_rule():
+    """D-019 rule branches: NET specks take their neighbour label; a class under its volume threshold is relabelled
+    whole (neighbour label, else the fallback: ET/CC -> NET, ED -> background); defaults change nothing here."""
+    import numpy as np
+    a = np.zeros((24, 24, 24), np.int64)
+    a[4:16, 4:16, 4:16] = B.CC_LABEL
+    a[6:8, 6:8, 6:8] = B.NET_LABEL                            # 8-voxel NET speck inside CC
+    a[18:21, 18:21, 18:21] = B.CC_LABEL                       # 27-voxel CC island, no tumour neighbour
+    assert np.array_equal(B.postprocess_labels(a, {2: 0}, {}), a)
+    net = B.postprocess_labels(a, {2: 11}, {})
+    assert (net[6:8, 6:8, 6:8] == B.CC_LABEL).all() and (net == B.NET_LABEL).sum() == 0
+    vol = B.postprocess_labels(a, {}, {3: 5000})              # CC total 1728 - 8 + 27 < 5000: all CC goes
+    assert (vol == B.CC_LABEL).sum() == 0
+    assert (vol[6:8, 6:8, 6:8] == B.NET_LABEL).all()          # the NET speck stays NET
+    assert (vol[4:16, 4:16, 4:16] == B.NET_LABEL).all()       # CC block touching NET takes NET
+    assert (vol[18:21, 18:21, 18:21] == B.NET_LABEL).all()    # island: fallback CC -> NET
+    ed = np.zeros_like(a); ed[2:5, 2:5, 2:5] = B.ED_LABEL
+    assert (B.postprocess_labels(ed, {}, {4: 100}) == 0).all()  # isolated ED under its volume: background
+    assert np.array_equal(B.postprocess_labels(a, {}, {3: 1000}), a)   # CC total above the threshold: unchanged
+    assert np.array_equal(B.postprocess_labels(a, {2: 8}, {}), a)       # size == threshold: kept (rule is < t)
+    assert (B.postprocess_labels(a, {2: 9}, {})[6:8, 6:8, 6:8] == B.CC_LABEL).all()
+    total = int((a == B.CC_LABEL).sum())
+    assert np.array_equal(B.postprocess_labels(a, {}, {3: total}), a)   # total == threshold: kept
+    et = np.zeros_like(a); et[2:4, 2:4, 2:4] = B.ET_LABEL                # isolated ET: comp rule leaves it (WT filter's job)
+    assert np.array_equal(B.postprocess_labels(et, {1: 50}, {}), et)
+    assert (B.postprocess_labels(et, {}, {1: 50}) == B.NET_LABEL).sum() == 8   # volume rule: ET -> NET fallback
+
+
+def test_pp_tune_apply_rule_wt_filter_then_labels():
+    import numpy as np
+    from src.pp_tune import apply_rule
+    a = np.zeros((24, 24, 24), np.int64)
+    a[4:12, 4:12, 4:12] = B.NET_LABEL
+    a[5:7, 5:7, 5:7] = B.ED_LABEL                              # 8-voxel ED inside NET
+    a[20:22, 20:22, 20:22] = B.ED_LABEL                        # 8-voxel ED island
+    rule = {"wt": 9, "comp": {4: 9}, "vol": {}}
+    out = apply_rule(a, rule)
+    assert (out[20:22, 20:22, 20:22] == 0).all()               # island under the WT filter: deleted
+    assert (out[5:7, 5:7, 5:7] == B.NET_LABEL).all()           # ED speck takes its neighbour label
+    assert np.array_equal(apply_rule(a, {"wt": 0, "comp": {}, "vol": {}}), a)   # empty rule: unchanged
 
 
 def test_confusion_rows_are_ground_truth():

@@ -1,0 +1,22 @@
+# R6: arm T of docs/PROBE-PROTOCOL-2.md section 3; do not edit after the freeze.
+recipe: b0
+cache: v2
+data_dir: /kaggle/input/brats-cache-v2-a0
+splits_file: configs/splits.json
+batch_size: 1
+accum_steps: 1
+num_workers: 1
+no_early_stopping: true
+embed_analysis_every: 0
+prob_map_interval: 0
+full_val_interval: 0      # no in-training val: the last epoch is scored offline (protocol rule 2)
+patches_per_scan_val: 1
+patch_val_ids: BraTS-PED-00089-000   # log only: the one val case with > 200 voxels of all four tissues
+output_dir: /kaggle/working/R6
+init_from: SET_BY_KERNEL    # b0-snapshots-50-100/ep095.pt
+epochs: 12
+snapshot_every: 12
+lr: 0.005
+seed: 206
+naming_loss: true
+cc_bank: /tmp/pkg/experiments/probes2/cc_bank.pt

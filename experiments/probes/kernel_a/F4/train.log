@@ -1,0 +1,660 @@
+
+====================================================================================================
+  SESSION START 2026-12-24T04:06:19Z  pid=113  (lines above this marker are from earlier sessions of this run)
+====================================================================================================
+  [ALIGN-CHECK b0] ✓ dual-head tuple I/O | WT+CLS heads | softmax-gated probs | 0-bg norm | no-hole postprocess | 6-region F1/global Dice/NSD | combined_score
+  [EXCLUDE] configured=['BraTS-PED-00024-000.pt', 'BraTS-PED-00098-000.pt'] matched=0 []
+  [SPLITS] Loaded locked split configs/splits.json (train=220, val=39)
+  Train=220  Val=39  (INIT_FILTERS=32, BATCH_SIZE=1, ACCUM_STEPS=1)
+  [ENCODING v2] BraTS-PED-00001-000.pt: image=(4, 228, 216, 155) torch.float16 clahe=[] | label=(228, 216, 155) torch.uint8 range=[0,4]
+  [ENCODING v2] BraTS-PED-00143-000.pt: image=(4, 180, 213, 155) torch.float16 clahe=[] | label=(180, 213, 155) torch.uint8 range=[0,3]
+  [ENCODING v2] BraTS-PED-00266-000.pt: image=(4, 191, 206, 155) torch.float16 clahe=[] | label=(191, 206, 155) torch.uint8 range=[0,2]
+  [ENCODING v2] BraTS-PED-00008-000.pt: image=(4, 153, 194, 155) torch.float16 clahe=[] | label=(153, 194, 155) torch.uint8 range=[0,4]
+
+  Flags: sigmoid=True  et_branch=False  consistency=False  curriculum=False
+  Hyperparams: LR=0.005  WD=3e-05  WARMUP=0  GRAD_CLIP=12.0  PATCH=(128, 128, 128)  BATCH=1x1accum x2rank  INIT_FILTERS=32  IN_CHANNELS=4  GRAD_IDX=()  CLAHE_MODS=()  TTA=False
+  [CacheRAM] capped 100.0→19.0 GB (70% of 27.2 GB free)
+  [Train Dataset]
+Dataset: 220 scans, 880 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  [Val Dataset]
+Dataset: 2 scans, 2 patches
+  Sampling — nnU-Net: 50% of patches centred on a class drawn uniformly from the classes present, the rest random crops
+  [S] 39 hard-negative cases drawn x3
+  DataLoader[train] workers=1 threads/worker=1 persistent=True prefetch=2 sampler=shard ✓
+  DataLoader[val] workers=0 (main process)
+
+  Train=440 batches  Val=2 batches
+  Params: 31.20M
+  Recipe=b0  model=PlainUNet  opt=SGD  loss=NnUNetLoss  LR=0.005 (poly 0.9)  GRAD_CLIP=12.0  WT_LOSS_W=0.0  gate=False
+  [INIT] weights from /kaggle/input/datasets/lbhargav0914/b0-snapshots-50-100/ep095.pt (epoch 95), new: []
+
+  Start ep=1→12  │  cache=v2  │  CombScore = evaluate.checkpoint_score: mean over 6 regions of mean(F1, global Dice, global NSD), both-empty not scored (d018_strict_f1ckpt_gdice_gnsd+pp_d019)
+  BATCH_SIZE=1  ACCUM_STEPS=1  ranks=2  (effective batch=2)  │  full-val every 0 ep (best ckpt = best full-val CombScore)
+  Heads: WT (1-ch sigmoid) + CLS (5-ch softmax) with separate refinement
+  Floor (informational): WT_recall≥0.6  AND  c1..c4 Dice>0.0 when present  │  ET_LABEL=1  NET_LABEL=2  CC_LABEL=3  ED_LABEL=4  TC_LABELS=(1, 2, 3)
+  CE class weights: none (nnU-Net)  │  WT_W=0.0  CLS_W=1.0
+[train] ep=1/12 batch=1/440 bs=1 loss=0.2068 gn=0.25 ema=0.25 lr=5.00e-03 elapsed=11.0s data_wait=3.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/0.9/2.7GB
+[train] ep=1/12 batch=20/440 bs=1 loss=0.0655 gn=0.21 ema=0.31 lr=5.00e-03 elapsed=22.1s data_wait=6.1s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=40/440 bs=1 loss=0.2135 gn=0.41 ema=0.31 lr=5.00e-03 elapsed=34.5s data_wait=7.6s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=60/440 bs=1 loss=0.0754 gn=0.18 ema=0.30 lr=5.00e-03 elapsed=46.4s data_wait=7.8s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=80/440 bs=1 loss=0.2304 gn=0.26 ema=0.31 lr=5.00e-03 elapsed=56.4s data_wait=9.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=100/440 bs=1 loss=0.2602 gn=0.45 ema=0.40 lr=5.00e-03 elapsed=66.7s data_wait=10.7s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=120/440 bs=1 loss=0.3682 gn=0.31 ema=0.43 lr=5.00e-03 elapsed=77.4s data_wait=12.6s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=140/440 bs=1 loss=0.2659 gn=0.30 ema=0.41 lr=5.00e-03 elapsed=89.0s data_wait=15.1s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=160/440 bs=1 loss=0.2680 gn=0.39 ema=0.42 lr=5.00e-03 elapsed=99.8s data_wait=17.1s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=180/440 bs=1 loss=0.2781 gn=0.56 ema=0.47 lr=5.00e-03 elapsed=109.6s data_wait=17.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=200/440 bs=1 loss=0.0340 gn=0.24 ema=0.47 lr=5.00e-03 elapsed=119.9s data_wait=18.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=220/440 bs=1 loss=0.2894 gn=0.78 ema=0.50 lr=5.00e-03 elapsed=128.7s data_wait=18.6s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=240/440 bs=1 loss=0.2954 gn=0.23 ema=0.50 lr=5.00e-03 elapsed=138.6s data_wait=20.0s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=260/440 bs=1 loss=0.1746 gn=0.13 ema=0.51 lr=5.00e-03 elapsed=147.3s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=280/440 bs=1 loss=0.1638 gn=0.42 ema=0.47 lr=5.00e-03 elapsed=155.7s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=300/440 bs=1 loss=0.0200 gn=0.21 ema=0.49 lr=5.00e-03 elapsed=164.5s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=320/440 bs=1 loss=0.0201 gn=0.15 ema=0.47 lr=5.00e-03 elapsed=173.0s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=340/440 bs=1 loss=0.2028 gn=1.67 ema=0.64 lr=5.00e-03 elapsed=181.6s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=360/440 bs=1 loss=0.3816 gn=0.32 ema=0.59 lr=5.00e-03 elapsed=190.3s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=380/440 bs=1 loss=0.0786 gn=0.31 ema=0.56 lr=5.00e-03 elapsed=198.8s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=400/440 bs=1 loss=0.3739 gn=0.42 ema=0.56 lr=5.00e-03 elapsed=207.4s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=420/440 bs=1 loss=0.2824 gn=0.83 ema=0.64 lr=5.00e-03 elapsed=215.9s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[train] ep=1/12 batch=440/440 bs=1 loss=0.0556 gn=0.19 ema=0.57 lr=5.00e-03 elapsed=224.4s data_wait=20.2s skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+[ACT] ep=1 act_max=52.8 headroom=1239.6x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   1  │  SegLoss=0.2010  │  LR(next)=0.0046234  │  GradNorm(mean)=0.487  GN_EMA=0.574  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=20s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=213  mean=8186  med=818  p10=3  below_floor=35%
+  [ET audit] N=332  mean=8342  med=4412
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8736  Recall=0.8523  Prec=0.8970   
+    TC    Dice=0.8722  Recall=0.8500  Prec=0.8968
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000   
+    c2/NET   Dice=0.8716  Rec=0.8490  Prec=0.8967
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0001
+    c4-Confidence H=0.1664  unc_frac=0.000
+    FP/case=0.50  LesionRec=0.350  NSD=0.300
+    SizeDice small=0.000  med=-1.000  large=0.874
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8741  Recall=0.8523  Prec=0.8980   
+    TC    Dice=0.8728  Rec=0.8500  Prec=0.8979
+    c1/ET=0.0000  c2/NET=0.8728  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.5433  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.301
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=1] train hits=332 misses=110 evictions=0 entries=110 size=5.903GB | val hits=1 misses=2 evictions=0
+  New best WT prec: 0.8980
+  ✓ Best Score=0.5433  WT_rec=0.8523  c1=0.0000  c3/ET=0.0000
+  Floor not met (WT_rec=0.852 c1=0.000 c2=0.873 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=1/12 elapsed=231.7s (train=224s val=7s full_val=0s data_wait=20s) seg_loss=0.2010 val_loss=0.4475 val_dice=0.4366 wt=0.8741 c1=0.0000 c2=0.8728 c3=0.0000 c4=0.0000 score=0.5433 score_src=patch best=0.5433(patch) since_best=0ep lr=0.004623 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=1  249.7 MB
+[train] ep=2/12 batch=1/440 bs=1 loss=0.0730 gn=0.22 ema=0.56 lr=4.62e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=20/440 bs=1 loss=0.6917 gn=0.97 ema=0.59 lr=4.62e-03 elapsed=8.9s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=40/440 bs=1 loss=0.0240 gn=0.25 ema=0.58 lr=4.62e-03 elapsed=17.5s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=60/440 bs=1 loss=0.6507 gn=0.23 ema=0.56 lr=4.62e-03 elapsed=26.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=80/440 bs=1 loss=0.0600 gn=0.42 ema=0.52 lr=4.62e-03 elapsed=35.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=100/440 bs=1 loss=0.0817 gn=0.19 ema=0.54 lr=4.62e-03 elapsed=43.9s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=120/440 bs=1 loss=0.0624 gn=0.22 ema=0.59 lr=4.62e-03 elapsed=52.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=140/440 bs=1 loss=0.2397 gn=0.59 ema=0.58 lr=4.62e-03 elapsed=61.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=160/440 bs=1 loss=0.1816 gn=0.54 ema=0.64 lr=4.62e-03 elapsed=69.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=180/440 bs=1 loss=0.1864 gn=0.82 ema=0.65 lr=4.62e-03 elapsed=78.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=200/440 bs=1 loss=0.1447 gn=0.33 ema=0.63 lr=4.62e-03 elapsed=86.9s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=220/440 bs=1 loss=0.0506 gn=0.26 ema=0.57 lr=4.62e-03 elapsed=95.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=240/440 bs=1 loss=0.2031 gn=0.63 ema=0.55 lr=4.62e-03 elapsed=104.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=260/440 bs=1 loss=0.1371 gn=0.45 ema=0.50 lr=4.62e-03 elapsed=113.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=280/440 bs=1 loss=0.3762 gn=0.57 ema=0.54 lr=4.62e-03 elapsed=122.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=300/440 bs=1 loss=0.0734 gn=0.88 ema=0.61 lr=4.62e-03 elapsed=130.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=320/440 bs=1 loss=0.3653 gn=0.68 ema=0.58 lr=4.62e-03 elapsed=139.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=340/440 bs=1 loss=0.4038 gn=0.59 ema=0.59 lr=4.62e-03 elapsed=148.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=360/440 bs=1 loss=0.3075 gn=0.89 ema=0.58 lr=4.62e-03 elapsed=156.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=380/440 bs=1 loss=0.0621 gn=0.34 ema=0.54 lr=4.62e-03 elapsed=165.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=400/440 bs=1 loss=0.1224 gn=0.18 ema=0.51 lr=4.62e-03 elapsed=174.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=420/440 bs=1 loss=0.0212 gn=0.52 ema=0.49 lr=4.62e-03 elapsed=183.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=2/12 batch=440/440 bs=1 loss=0.5306 gn=0.40 ema=0.67 lr=4.62e-03 elapsed=192.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=2 act_max=54.4 headroom=1204.7x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   2  │  SegLoss=0.2213  │  LR(next)=0.0042433  │  GradNorm(mean)=0.577  GN_EMA=0.670  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=215  mean=8057  med=938  p10=3  below_floor=36%
+  [ET audit] N=329  mean=8342  med=4382
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8771  Recall=0.8288  Prec=0.9319  ↑
+    TC    Dice=0.8769  Recall=0.8285  Prec=0.9319
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000  →
+    c2/NET   Dice=0.8769  Rec=0.8285  Prec=0.9319
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0001
+    c4-Confidence H=0.5059  unc_frac=0.500
+    FP/case=0.00  LesionRec=0.350  NSD=0.306
+    SizeDice small=0.000  med=-1.000  large=0.877
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8771  Recall=0.8288  Prec=0.9319  ↑
+    TC    Dice=0.8771  Rec=0.8288  Prec=0.9319
+    c1/ET=0.0000  c2/NET=0.8771  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.7278  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.306
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=2] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  New best WT prec: 0.9319
+  ✓ Best Score=0.7278  WT_rec=0.8288  c1=0.0000  c3/ET=0.0000
+  Floor not met (WT_rec=0.829 c1=0.000 c2=0.877 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=2/12 elapsed=198.0s (train=192s val=6s full_val=0s data_wait=0s) seg_loss=0.2213 val_loss=0.4415 val_dice=0.4385 wt=0.8771 c1=0.0000 c2=0.8771 c3=0.0000 c4=0.0000 score=0.7278 score_src=patch best=0.7278(patch) since_best=0ep lr=0.004243 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=2  249.7 MB
+[train] ep=3/12 batch=1/440 bs=1 loss=0.2300 gn=0.93 ema=0.68 lr=4.24e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=20/440 bs=1 loss=0.1139 gn=0.47 ema=0.77 lr=4.24e-03 elapsed=9.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=40/440 bs=1 loss=0.0234 gn=0.25 ema=0.61 lr=4.24e-03 elapsed=18.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=60/440 bs=1 loss=0.6477 gn=0.29 ema=0.56 lr=4.24e-03 elapsed=27.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=80/440 bs=1 loss=0.3345 gn=0.60 ema=0.56 lr=4.24e-03 elapsed=36.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=100/440 bs=1 loss=0.4050 gn=0.38 ema=0.66 lr=4.24e-03 elapsed=45.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=120/440 bs=1 loss=0.1486 gn=0.24 ema=0.52 lr=4.24e-03 elapsed=53.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=140/440 bs=1 loss=0.0509 gn=0.32 ema=0.55 lr=4.24e-03 elapsed=62.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=160/440 bs=1 loss=0.1856 gn=0.35 ema=0.52 lr=4.24e-03 elapsed=71.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=180/440 bs=1 loss=0.0879 gn=0.42 ema=0.52 lr=4.24e-03 elapsed=80.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=200/440 bs=1 loss=0.1715 gn=0.34 ema=0.52 lr=4.24e-03 elapsed=88.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=220/440 bs=1 loss=0.0230 gn=0.11 ema=0.48 lr=4.24e-03 elapsed=97.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=240/440 bs=1 loss=0.0264 gn=0.17 ema=0.47 lr=4.24e-03 elapsed=106.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=260/440 bs=1 loss=0.2675 gn=0.41 ema=0.45 lr=4.24e-03 elapsed=115.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=280/440 bs=1 loss=0.0532 gn=0.29 ema=0.51 lr=4.24e-03 elapsed=124.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=300/440 bs=1 loss=0.2598 gn=0.75 ema=0.49 lr=4.24e-03 elapsed=133.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=320/440 bs=1 loss=0.2086 gn=0.70 ema=0.44 lr=4.24e-03 elapsed=142.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=340/440 bs=1 loss=0.4083 gn=1.01 ema=0.42 lr=4.24e-03 elapsed=151.0s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=360/440 bs=1 loss=0.0154 gn=0.12 ema=0.42 lr=4.24e-03 elapsed=159.8s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=380/440 bs=1 loss=0.6448 gn=1.24 ema=0.55 lr=4.24e-03 elapsed=168.7s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=400/440 bs=1 loss=0.3707 gn=0.35 ema=0.50 lr=4.24e-03 elapsed=177.5s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=420/440 bs=1 loss=0.3045 gn=0.38 ema=0.53 lr=4.24e-03 elapsed=186.4s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=3/12 batch=440/440 bs=1 loss=0.3966 gn=0.50 ema=0.48 lr=4.24e-03 elapsed=195.2s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=3 act_max=57.6 headroom=1138.0x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   3  │  SegLoss=0.2169  │  LR(next)=0.0038594  │  GradNorm(mean)=0.512  GN_EMA=0.477  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=216  mean=8432  med=1170  p10=3  below_floor=36%
+  [ET audit] N=329  mean=8990  med=4412
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8578  Recall=0.8308  Prec=0.8871  ↓
+    TC    Dice=0.8566  Recall=0.8290  Prec=0.8867
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0002  ECE=0.0002  →
+    c2/NET   Dice=0.8548  Rec=0.8245  Prec=0.8878
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0002
+    c4-Confidence H=0.4950  unc_frac=0.500
+    FP/case=0.00  LesionRec=0.350  NSD=0.285
+    SizeDice small=0.000  med=-1.000  large=0.858
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8578  Recall=0.8308  Prec=0.8871  ↓
+    TC    Dice=0.8578  Rec=0.8308  Prec=0.8871
+    c1/ET=0.0000  c2/NET=0.8563  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.5352  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.285
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=3] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.831 c1=0.000 c2=0.856 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=3/12 elapsed=201.1s (train=195s val=6s full_val=0s data_wait=0s) seg_loss=0.2169 val_loss=0.4590 val_dice=0.4286 wt=0.8578 c1=0.0000 c2=0.8563 c3=0.0000 c4=0.0000 score=0.5352 score_src=patch best=0.7278(patch) since_best=1ep lr=0.003859 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=3  249.7 MB
+[train] ep=4/12 batch=1/440 bs=1 loss=0.4892 gn=0.75 ema=0.49 lr=3.86e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=20/440 bs=1 loss=0.1095 gn=0.13 ema=0.38 lr=3.86e-03 elapsed=9.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=40/440 bs=1 loss=0.3946 gn=1.14 ema=0.52 lr=3.86e-03 elapsed=18.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=60/440 bs=1 loss=0.3606 gn=0.51 ema=0.48 lr=3.86e-03 elapsed=27.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=80/440 bs=1 loss=0.3683 gn=0.40 ema=0.49 lr=3.86e-03 elapsed=36.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=100/440 bs=1 loss=0.1775 gn=0.15 ema=0.52 lr=3.86e-03 elapsed=45.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=120/440 bs=1 loss=0.0758 gn=0.22 ema=0.49 lr=3.86e-03 elapsed=54.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=140/440 bs=1 loss=0.2585 gn=0.57 ema=0.51 lr=3.86e-03 elapsed=63.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=160/440 bs=1 loss=0.0515 gn=0.25 ema=0.48 lr=3.86e-03 elapsed=71.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=180/440 bs=1 loss=0.0813 gn=0.16 ema=0.42 lr=3.86e-03 elapsed=80.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=200/440 bs=1 loss=0.2377 gn=0.53 ema=0.45 lr=3.86e-03 elapsed=89.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=220/440 bs=1 loss=0.1353 gn=0.13 ema=0.42 lr=3.86e-03 elapsed=98.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=240/440 bs=1 loss=0.4734 gn=0.72 ema=0.40 lr=3.86e-03 elapsed=107.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=260/440 bs=1 loss=0.2416 gn=0.66 ema=0.37 lr=3.86e-03 elapsed=115.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=280/440 bs=1 loss=0.0811 gn=0.14 ema=0.36 lr=3.86e-03 elapsed=124.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=300/440 bs=1 loss=0.1521 gn=0.39 ema=0.40 lr=3.86e-03 elapsed=133.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=320/440 bs=1 loss=0.1711 gn=0.39 ema=0.41 lr=3.86e-03 elapsed=142.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=340/440 bs=1 loss=0.5747 gn=0.32 ema=0.38 lr=3.86e-03 elapsed=151.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=360/440 bs=1 loss=0.4323 gn=0.81 ema=0.45 lr=3.86e-03 elapsed=160.3s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=380/440 bs=1 loss=0.4798 gn=0.32 ema=0.42 lr=3.86e-03 elapsed=169.1s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=400/440 bs=1 loss=0.1832 gn=0.55 ema=0.37 lr=3.86e-03 elapsed=178.0s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=420/440 bs=1 loss=0.3830 gn=0.36 ema=0.38 lr=3.86e-03 elapsed=187.0s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=4/12 batch=440/440 bs=1 loss=0.0260 gn=0.21 ema=0.39 lr=3.86e-03 elapsed=195.8s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=4 act_max=54.8 headroom=1196.4x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   4  │  SegLoss=0.2063  │  LR(next)=0.0034713  │  GradNorm(mean)=0.427  GN_EMA=0.394  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=209  mean=8521  med=1269  p10=3  below_floor=34%
+  [ET audit] N=327  mean=8788  med=4417
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8752  Recall=0.8860  Prec=0.8651  ↑
+    TC    Dice=0.8640  Recall=0.8661  Prec=0.8620
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0002  ECE=0.0003  →
+    c2/NET   Dice=0.8616  Rec=0.8600  Prec=0.8634
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0007  ECE=0.0009
+    c4-Confidence H=0.5801  unc_frac=0.500
+    FP/case=0.00  LesionRec=0.350  NSD=0.261
+    SizeDice small=0.000  med=-1.000  large=0.875
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8752  Recall=0.8860  Prec=0.8651  ↑
+    TC    Dice=0.8650  Rec=0.8678  Prec=0.8624
+    c1/ET=0.0000  c2/NET=0.8626  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.4247  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.261
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=4] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.886 c1=0.000 c2=0.863 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=4/12 elapsed=202.2s (train=196s val=6s full_val=0s data_wait=0s) seg_loss=0.2063 val_loss=0.4528 val_dice=0.4338 wt=0.8752 c1=0.0000 c2=0.8626 c3=0.0000 c4=0.0000 score=0.4247 score_src=patch best=0.7278(patch) since_best=2ep lr=0.003471 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=4  249.7 MB
+[train] ep=5/12 batch=1/440 bs=1 loss=0.2640 gn=0.91 ema=0.41 lr=3.47e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=20/440 bs=1 loss=0.4440 gn=1.44 ema=0.50 lr=3.47e-03 elapsed=9.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=40/440 bs=1 loss=0.0171 gn=0.09 ema=0.41 lr=3.47e-03 elapsed=17.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=60/440 bs=1 loss=0.0230 gn=0.21 ema=0.36 lr=3.47e-03 elapsed=27.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=80/440 bs=1 loss=0.0604 gn=0.18 ema=0.38 lr=3.47e-03 elapsed=36.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=100/440 bs=1 loss=0.1265 gn=0.24 ema=0.37 lr=3.47e-03 elapsed=45.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=120/440 bs=1 loss=0.0792 gn=0.49 ema=0.43 lr=3.47e-03 elapsed=54.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=140/440 bs=1 loss=0.1669 gn=0.11 ema=0.39 lr=3.47e-03 elapsed=63.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=160/440 bs=1 loss=0.0926 gn=0.13 ema=0.38 lr=3.47e-03 elapsed=71.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=180/440 bs=1 loss=0.0687 gn=0.31 ema=0.38 lr=3.47e-03 elapsed=80.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=200/440 bs=1 loss=0.1292 gn=0.15 ema=0.42 lr=3.47e-03 elapsed=89.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=220/440 bs=1 loss=0.1021 gn=0.62 ema=0.44 lr=3.47e-03 elapsed=98.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=240/440 bs=1 loss=0.4038 gn=0.45 ema=0.35 lr=3.47e-03 elapsed=107.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=260/440 bs=1 loss=0.0217 gn=0.36 ema=0.34 lr=3.47e-03 elapsed=116.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=280/440 bs=1 loss=0.0444 gn=0.16 ema=0.35 lr=3.47e-03 elapsed=125.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=300/440 bs=1 loss=0.1848 gn=0.32 ema=0.41 lr=3.47e-03 elapsed=134.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=320/440 bs=1 loss=0.1404 gn=0.20 ema=0.38 lr=3.47e-03 elapsed=142.8s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=340/440 bs=1 loss=0.4550 gn=0.53 ema=0.38 lr=3.47e-03 elapsed=151.8s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=360/440 bs=1 loss=0.3579 gn=0.21 ema=0.36 lr=3.47e-03 elapsed=160.6s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=380/440 bs=1 loss=0.6519 gn=0.15 ema=0.42 lr=3.47e-03 elapsed=169.5s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=400/440 bs=1 loss=0.1789 gn=0.10 ema=0.45 lr=3.47e-03 elapsed=178.4s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=420/440 bs=1 loss=0.1050 gn=0.29 ema=0.40 lr=3.47e-03 elapsed=187.4s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=5/12 batch=440/440 bs=1 loss=0.0326 gn=0.13 ema=0.32 lr=3.47e-03 elapsed=196.3s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=5 act_max=54.9 headroom=1193.0x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   5  │  SegLoss=0.1958  │  LR(next)=0.0030782  │  GradNorm(mean)=0.391  GN_EMA=0.322  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=216  mean=8101  med=1362  p10=3  below_floor=36%
+  [ET audit] N=330  mean=8752  med=4423
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8777  Recall=0.8970  Prec=0.8595  ↑
+    TC    Dice=0.8770  Recall=0.8958  Prec=0.8593
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000  →
+    c2/NET   Dice=0.8769  Rec=0.8957  Prec=0.8592
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0001
+    c4-Confidence H=0.4626  unc_frac=0.500
+    FP/case=0.00  LesionRec=0.350  NSD=0.259
+    SizeDice small=0.000  med=-1.000  large=0.878
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8777  Recall=0.8970  Prec=0.8595  ↑
+    TC    Dice=0.8777  Rec=0.8970  Prec=0.8595
+    c1/ET=0.0000  c2/NET=0.8777  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.7121  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.259
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=5] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+
+  ══ TREND (last 5) ══════════════════════════════════════════════════════════
+    Ep     SegL     RWT     PWT   WTRec      c1   c3/ET      c4   Score    NSD    ET_b  GN_EMA
+     1   0.2010   0.874   0.874   0.852   0.000   0.000   0.000   0.543   0.301     N/A   0.574
+     2   0.2213   0.877   0.877   0.829   0.000   0.000   0.000   0.728   0.306     N/A   0.670
+     3   0.2169   0.858   0.858   0.831   0.000   0.000   0.000   0.535   0.285     N/A   0.477
+     4   0.2063   0.875   0.875   0.886   0.000   0.000   0.000   0.425   0.261     N/A   0.394
+     5   0.1958   0.878   0.878   0.897   0.000   0.000   0.000   0.712   0.259     N/A   0.322
+
+  Floor not met (WT_rec=0.897 c1=0.000 c2=0.878 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=5/12 elapsed=202.4s (train=196s val=6s full_val=0s data_wait=0s) seg_loss=0.1958 val_loss=0.4391 val_dice=0.4388 wt=0.8777 c1=0.0000 c2=0.8777 c3=0.0000 c4=0.0000 score=0.7121 score_src=patch best=0.7278(patch) since_best=3ep lr=0.003078 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=5  249.7 MB
+[train] ep=6/12 batch=1/440 bs=1 loss=0.3087 gn=0.31 ema=0.32 lr=3.08e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=20/440 bs=1 loss=0.2704 gn=0.16 ema=0.31 lr=3.08e-03 elapsed=9.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=40/440 bs=1 loss=0.1115 gn=0.27 ema=0.34 lr=3.08e-03 elapsed=18.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=60/440 bs=1 loss=0.2020 gn=0.38 ema=0.45 lr=3.08e-03 elapsed=27.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=80/440 bs=1 loss=0.0548 gn=0.32 ema=0.49 lr=3.08e-03 elapsed=36.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=100/440 bs=1 loss=0.0174 gn=0.14 ema=0.52 lr=3.08e-03 elapsed=45.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=120/440 bs=1 loss=0.0214 gn=0.12 ema=0.43 lr=3.08e-03 elapsed=54.4s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=140/440 bs=1 loss=0.0948 gn=0.28 ema=0.46 lr=3.08e-03 elapsed=63.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=160/440 bs=1 loss=0.0451 gn=0.28 ema=0.43 lr=3.08e-03 elapsed=72.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=180/440 bs=1 loss=0.0517 gn=0.16 ema=0.50 lr=3.08e-03 elapsed=80.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=200/440 bs=1 loss=0.1527 gn=0.49 ema=0.47 lr=3.08e-03 elapsed=89.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=220/440 bs=1 loss=0.0403 gn=0.34 ema=0.41 lr=3.08e-03 elapsed=98.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=240/440 bs=1 loss=0.4221 gn=0.51 ema=0.52 lr=3.08e-03 elapsed=107.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=260/440 bs=1 loss=0.0362 gn=1.25 ema=0.51 lr=3.08e-03 elapsed=116.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=280/440 bs=1 loss=0.1446 gn=0.29 ema=0.53 lr=3.08e-03 elapsed=125.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=300/440 bs=1 loss=0.3070 gn=1.23 ema=0.51 lr=3.08e-03 elapsed=134.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=320/440 bs=1 loss=0.3294 gn=3.29 ema=0.62 lr=3.08e-03 elapsed=143.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=340/440 bs=1 loss=0.3231 gn=0.95 ema=0.57 lr=3.08e-03 elapsed=152.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=360/440 bs=1 loss=0.1753 gn=0.85 ema=0.61 lr=3.08e-03 elapsed=161.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=380/440 bs=1 loss=0.3325 gn=0.55 ema=0.64 lr=3.08e-03 elapsed=170.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=400/440 bs=1 loss=0.1306 gn=0.72 ema=0.57 lr=3.08e-03 elapsed=179.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=420/440 bs=1 loss=0.4071 gn=0.47 ema=0.69 lr=3.08e-03 elapsed=188.0s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=6/12 batch=440/440 bs=1 loss=0.0354 gn=0.14 ema=0.60 lr=3.08e-03 elapsed=196.9s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=6 act_max=62.6 headroom=1046.5x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   6  │  SegLoss=0.2035  │  LR(next)=0.0026794  │  GradNorm(mean)=0.525  GN_EMA=0.595  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=212  mean=8396  med=1356  p10=3  below_floor=35%
+  [ET audit] N=331  mean=8786  med=4408
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8634  Recall=0.8319  Prec=0.8995  ↓
+    TC    Dice=0.8546  Recall=0.8154  Prec=0.9016
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000  →
+    c2/NET   Dice=0.8544  Rec=0.8147  Prec=0.9019
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0006  Rec=0.5000  Prec=0.0003  Brier=0.0007  ECE=0.0009
+    c4-Confidence H=0.5471  unc_frac=0.500
+    FP/case=0.50  LesionRec=0.350  NSD=0.278
+    SizeDice small=0.000  med=-1.000  large=0.863
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8632  Recall=0.8315  Prec=0.8995  ↓
+    TC    Dice=0.8546  Rec=0.8155  Prec=0.9016
+    c1/ET=0.0000  c2/NET=0.8544  c3/CC=0.0000  c4/ED=0.0006
+    CombScore=0.5324  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.279
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=6] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.832 c1=0.000 c2=0.854 c3=0.000 c4=0.001)
+[EPOCH-SUMMARY] ep=6/12 elapsed=203.0s (train=197s val=6s full_val=0s data_wait=0s) seg_loss=0.2035 val_loss=0.4612 val_dice=0.4288 wt=0.8632 c1=0.0000 c2=0.8544 c3=0.0000 c4=0.0006 score=0.5324 score_src=patch best=0.7278(patch) since_best=4ep lr=0.002679 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=6  249.7 MB
+[train] ep=7/12 batch=1/440 bs=1 loss=0.6451 gn=0.31 ema=0.59 lr=2.68e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=20/440 bs=1 loss=0.3361 gn=0.46 ema=0.49 lr=2.68e-03 elapsed=9.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=40/440 bs=1 loss=0.0162 gn=0.05 ema=0.44 lr=2.68e-03 elapsed=18.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=60/440 bs=1 loss=0.0911 gn=0.24 ema=0.40 lr=2.68e-03 elapsed=27.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=80/440 bs=1 loss=0.2578 gn=0.95 ema=0.42 lr=2.68e-03 elapsed=36.5s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=100/440 bs=1 loss=0.1144 gn=0.22 ema=0.37 lr=2.68e-03 elapsed=45.5s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=120/440 bs=1 loss=0.6515 gn=0.69 ema=0.42 lr=2.68e-03 elapsed=54.4s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=140/440 bs=1 loss=0.4421 gn=1.21 ema=0.40 lr=2.68e-03 elapsed=63.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=160/440 bs=1 loss=0.0154 gn=0.05 ema=0.37 lr=2.68e-03 elapsed=72.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=180/440 bs=1 loss=0.0785 gn=0.17 ema=0.34 lr=2.68e-03 elapsed=80.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=200/440 bs=1 loss=0.1542 gn=0.26 ema=0.38 lr=2.68e-03 elapsed=89.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=220/440 bs=1 loss=0.2080 gn=0.34 ema=0.35 lr=2.68e-03 elapsed=98.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=240/440 bs=1 loss=0.2439 gn=0.37 ema=0.36 lr=2.68e-03 elapsed=107.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=260/440 bs=1 loss=0.4116 gn=0.67 ema=0.32 lr=2.68e-03 elapsed=116.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=280/440 bs=1 loss=0.0228 gn=0.19 ema=0.33 lr=2.68e-03 elapsed=125.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=300/440 bs=1 loss=0.2861 gn=0.63 ema=0.35 lr=2.68e-03 elapsed=134.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=320/440 bs=1 loss=0.0412 gn=0.10 ema=0.39 lr=2.68e-03 elapsed=143.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=340/440 bs=1 loss=0.0897 gn=0.25 ema=0.39 lr=2.68e-03 elapsed=152.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=360/440 bs=1 loss=0.6267 gn=0.53 ema=0.46 lr=2.68e-03 elapsed=161.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=380/440 bs=1 loss=0.3671 gn=0.31 ema=0.39 lr=2.68e-03 elapsed=170.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=400/440 bs=1 loss=0.3384 gn=0.86 ema=0.38 lr=2.68e-03 elapsed=178.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=420/440 bs=1 loss=0.5797 gn=0.47 ema=0.36 lr=2.68e-03 elapsed=187.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=7/12 batch=440/440 bs=1 loss=0.2222 gn=0.17 ema=0.43 lr=2.68e-03 elapsed=196.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=7 act_max=52.4 headroom=1250.7x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   7  │  SegLoss=0.1920  │  LR(next)=0.0022739  │  GradNorm(mean)=0.379  GN_EMA=0.430  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=216  mean=7378  med=1339  p10=3  below_floor=38%
+  [ET audit] N=332  mean=8667  med=4423
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8855  Recall=0.8985  Prec=0.8732  ↑
+    TC    Dice=0.8850  Recall=0.8976  Prec=0.8730
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000  →
+    c2/NET   Dice=0.8848  Rec=0.8971  Prec=0.8731
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0001
+    c4-Confidence H=0.3557  unc_frac=0.500
+    FP/case=0.00  LesionRec=0.350  NSD=0.281
+    SizeDice small=0.000  med=-1.000  large=0.886
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8855  Recall=0.8985  Prec=0.8732  ↑
+    TC    Dice=0.8855  Rec=0.8986  Prec=0.8732
+    c1/ET=0.0000  c2/NET=0.8855  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.7221  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.281
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=7] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.899 c1=0.000 c2=0.886 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=7/12 elapsed=202.7s (train=197s val=6s full_val=0s data_wait=0s) seg_loss=0.1920 val_loss=0.4383 val_dice=0.4428 wt=0.8855 c1=0.0000 c2=0.8855 c3=0.0000 c4=0.0000 score=0.7221 score_src=patch best=0.7278(patch) since_best=5ep lr=0.002274 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=7  249.7 MB
+[train] ep=8/12 batch=1/440 bs=1 loss=0.0424 gn=0.09 ema=0.42 lr=2.27e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=20/440 bs=1 loss=0.1547 gn=0.26 ema=0.38 lr=2.27e-03 elapsed=9.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=40/440 bs=1 loss=0.3615 gn=0.67 ema=0.39 lr=2.27e-03 elapsed=18.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=60/440 bs=1 loss=0.1057 gn=0.16 ema=0.35 lr=2.27e-03 elapsed=27.3s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=80/440 bs=1 loss=0.2732 gn=0.18 ema=0.34 lr=2.27e-03 elapsed=36.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=100/440 bs=1 loss=0.6132 gn=0.23 ema=0.33 lr=2.27e-03 elapsed=45.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=120/440 bs=1 loss=0.2193 gn=0.46 ema=0.36 lr=2.27e-03 elapsed=54.4s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=140/440 bs=1 loss=0.0950 gn=0.15 ema=0.39 lr=2.27e-03 elapsed=63.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=160/440 bs=1 loss=0.1434 gn=0.30 ema=0.36 lr=2.27e-03 elapsed=71.9s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=180/440 bs=1 loss=0.1726 gn=0.16 ema=0.34 lr=2.27e-03 elapsed=80.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=200/440 bs=1 loss=0.1945 gn=0.20 ema=0.35 lr=2.27e-03 elapsed=89.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=220/440 bs=1 loss=0.2111 gn=0.49 ema=0.36 lr=2.27e-03 elapsed=98.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=240/440 bs=1 loss=0.2592 gn=0.41 ema=0.32 lr=2.27e-03 elapsed=107.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=260/440 bs=1 loss=0.3624 gn=0.15 ema=0.31 lr=2.27e-03 elapsed=116.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=280/440 bs=1 loss=0.4476 gn=0.46 ema=0.30 lr=2.27e-03 elapsed=125.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=300/440 bs=1 loss=0.0354 gn=0.13 ema=0.32 lr=2.27e-03 elapsed=134.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=320/440 bs=1 loss=0.1012 gn=0.21 ema=0.35 lr=2.27e-03 elapsed=143.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=340/440 bs=1 loss=0.3166 gn=0.45 ema=0.34 lr=2.27e-03 elapsed=152.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=360/440 bs=1 loss=0.1369 gn=0.29 ema=0.37 lr=2.27e-03 elapsed=161.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=380/440 bs=1 loss=0.2873 gn=0.23 ema=0.32 lr=2.27e-03 elapsed=170.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=400/440 bs=1 loss=0.2148 gn=1.07 ema=0.42 lr=2.27e-03 elapsed=178.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=420/440 bs=1 loss=0.0144 gn=0.08 ema=0.38 lr=2.27e-03 elapsed=187.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=8/12 batch=440/440 bs=1 loss=0.0148 gn=0.06 ema=0.37 lr=2.27e-03 elapsed=196.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=8 act_max=51.1 headroom=1281.3x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   8  │  SegLoss=0.1868  │  LR(next)=0.0018602  │  GradNorm(mean)=0.352  GN_EMA=0.371  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=215  mean=7971  med=1362  p10=3  below_floor=36%
+  [ET audit] N=332  mean=8683  med=4423
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8798  Recall=0.8707  Prec=0.8892  ↓
+    TC    Dice=0.8781  Recall=0.8678  Prec=0.8888
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0001  →
+    c2/NET   Dice=0.8774  Rec=0.8662  Prec=0.8890
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0001
+    c4-Confidence H=0.2261  unc_frac=0.000
+    FP/case=1.00  LesionRec=0.350  NSD=0.297
+    SizeDice small=0.000  med=-1.000  large=0.880
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8798  Recall=0.8707  Prec=0.8892  ↓
+    TC    Dice=0.8798  Rec=0.8707  Prec=0.8892
+    c1/ET=0.0000  c2/NET=0.8792  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.5023  Floor=✗  FP/case=0.50  LesionRec=0.350  NSD=0.297
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=8] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.871 c1=0.000 c2=0.879 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=8/12 elapsed=202.9s (train=197s val=6s full_val=0s data_wait=0s) seg_loss=0.1868 val_loss=0.4434 val_dice=0.4398 wt=0.8798 c1=0.0000 c2=0.8792 c3=0.0000 c4=0.0000 score=0.5023 score_src=patch best=0.7278(patch) since_best=6ep lr=0.001860 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=8  249.7 MB
+[train] ep=9/12 batch=1/440 bs=1 loss=0.5644 gn=0.31 ema=0.37 lr=1.86e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=20/440 bs=1 loss=0.2985 gn=0.57 ema=0.36 lr=1.86e-03 elapsed=9.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=40/440 bs=1 loss=0.3377 gn=0.16 ema=0.34 lr=1.86e-03 elapsed=18.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=60/440 bs=1 loss=0.0193 gn=0.11 ema=0.30 lr=1.86e-03 elapsed=27.4s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=80/440 bs=1 loss=0.1387 gn=0.24 ema=0.40 lr=1.86e-03 elapsed=36.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=100/440 bs=1 loss=0.2416 gn=0.73 ema=0.39 lr=1.86e-03 elapsed=45.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=120/440 bs=1 loss=0.1261 gn=0.57 ema=0.42 lr=1.86e-03 elapsed=54.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=140/440 bs=1 loss=0.2275 gn=0.32 ema=0.38 lr=1.86e-03 elapsed=63.4s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=160/440 bs=1 loss=0.0620 gn=0.23 ema=0.41 lr=1.86e-03 elapsed=72.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=180/440 bs=1 loss=0.1034 gn=0.21 ema=0.42 lr=1.86e-03 elapsed=81.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=200/440 bs=1 loss=0.4141 gn=0.25 ema=0.36 lr=1.86e-03 elapsed=89.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=220/440 bs=1 loss=0.4121 gn=0.78 ema=0.33 lr=1.86e-03 elapsed=98.7s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=240/440 bs=1 loss=0.3537 gn=0.15 ema=0.38 lr=1.86e-03 elapsed=107.6s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=260/440 bs=1 loss=0.2857 gn=0.28 ema=0.35 lr=1.86e-03 elapsed=116.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=280/440 bs=1 loss=0.0792 gn=0.67 ema=0.40 lr=1.86e-03 elapsed=125.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=300/440 bs=1 loss=0.0146 gn=0.07 ema=0.36 lr=1.86e-03 elapsed=134.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=320/440 bs=1 loss=0.2541 gn=0.29 ema=0.34 lr=1.86e-03 elapsed=143.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=340/440 bs=1 loss=0.1382 gn=1.07 ema=0.38 lr=1.86e-03 elapsed=152.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=360/440 bs=1 loss=0.2796 gn=0.84 ema=0.38 lr=1.86e-03 elapsed=161.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=380/440 bs=1 loss=0.0284 gn=0.11 ema=0.34 lr=1.86e-03 elapsed=170.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=400/440 bs=1 loss=0.0343 gn=0.32 ema=0.36 lr=1.86e-03 elapsed=178.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=420/440 bs=1 loss=0.0574 gn=0.27 ema=0.33 lr=1.86e-03 elapsed=187.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=9/12 batch=440/440 bs=1 loss=0.0290 gn=0.10 ema=0.31 lr=1.86e-03 elapsed=196.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=9 act_max=51.2 headroom=1280.5x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH   9  │  SegLoss=0.1830  │  LR(next)=0.0014359  │  GradNorm(mean)=0.366  GN_EMA=0.311  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=208  mean=8300  med=1362  p10=3  below_floor=35%
+  [ET audit] N=331  mean=8246  med=4412
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8703  Recall=0.8606  Prec=0.8802  ↓
+    TC    Dice=0.8681  Recall=0.8569  Prec=0.8795
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0001  →
+    c2/NET   Dice=0.8678  Rec=0.8553  Prec=0.8806
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0002
+    c4-Confidence H=0.3622  unc_frac=0.500
+    FP/case=0.00  LesionRec=0.350  NSD=0.292
+    SizeDice small=0.000  med=-1.000  large=0.870
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8703  Recall=0.8606  Prec=0.8802  ↓
+    TC    Dice=0.8703  Rec=0.8606  Prec=0.8802
+    c1/ET=0.0000  c2/NET=0.8703  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.5403  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.292
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=9] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.861 c1=0.000 c2=0.870 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=9/12 elapsed=202.5s (train=197s val=6s full_val=0s data_wait=0s) seg_loss=0.1830 val_loss=0.4524 val_dice=0.4351 wt=0.8703 c1=0.0000 c2=0.8703 c3=0.0000 c4=0.0000 score=0.5403 score_src=patch best=0.7278(patch) since_best=7ep lr=0.001436 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=9  249.7 MB
+[train] ep=10/12 batch=1/440 bs=1 loss=0.0255 gn=0.08 ema=0.30 lr=1.44e-03 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=20/440 bs=1 loss=0.6309 gn=0.24 ema=0.32 lr=1.44e-03 elapsed=9.1s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=40/440 bs=1 loss=0.1169 gn=0.17 ema=0.31 lr=1.44e-03 elapsed=18.0s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=60/440 bs=1 loss=0.0739 gn=0.15 ema=0.33 lr=1.44e-03 elapsed=27.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=80/440 bs=1 loss=0.0467 gn=0.15 ema=0.34 lr=1.44e-03 elapsed=36.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=100/440 bs=1 loss=0.3624 gn=0.18 ema=0.38 lr=1.44e-03 elapsed=45.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=120/440 bs=1 loss=0.1096 gn=0.29 ema=0.44 lr=1.44e-03 elapsed=54.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=140/440 bs=1 loss=0.1978 gn=1.71 ema=0.45 lr=1.44e-03 elapsed=63.3s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=160/440 bs=1 loss=0.5890 gn=3.54 ema=0.49 lr=1.44e-03 elapsed=72.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=180/440 bs=1 loss=0.3706 gn=0.30 ema=0.39 lr=1.44e-03 elapsed=80.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=200/440 bs=1 loss=0.2542 gn=0.30 ema=0.35 lr=1.44e-03 elapsed=89.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=220/440 bs=1 loss=0.3949 gn=0.38 ema=0.38 lr=1.44e-03 elapsed=98.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=240/440 bs=1 loss=0.0590 gn=0.26 ema=0.37 lr=1.44e-03 elapsed=107.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=260/440 bs=1 loss=0.2152 gn=0.36 ema=0.33 lr=1.44e-03 elapsed=116.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=280/440 bs=1 loss=0.1096 gn=0.80 ema=0.37 lr=1.44e-03 elapsed=125.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=300/440 bs=1 loss=0.0812 gn=0.20 ema=0.38 lr=1.44e-03 elapsed=134.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=320/440 bs=1 loss=0.1719 gn=0.18 ema=0.35 lr=1.44e-03 elapsed=143.5s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=340/440 bs=1 loss=0.0117 gn=0.10 ema=0.35 lr=1.44e-03 elapsed=152.5s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=360/440 bs=1 loss=0.0990 gn=0.29 ema=0.37 lr=1.44e-03 elapsed=161.4s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=380/440 bs=1 loss=0.2633 gn=0.63 ema=0.41 lr=1.44e-03 elapsed=170.3s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=400/440 bs=1 loss=0.2670 gn=0.30 ema=0.41 lr=1.44e-03 elapsed=179.2s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=420/440 bs=1 loss=0.0431 gn=0.36 ema=0.35 lr=1.44e-03 elapsed=188.2s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=10/12 batch=440/440 bs=1 loss=0.0469 gn=0.17 ema=0.38 lr=1.44e-03 elapsed=197.1s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=10 act_max=51.1 headroom=1282.0x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH  10  │  SegLoss=0.1848  │  LR(next)=0.0009969  │  GradNorm(mean)=0.376  GN_EMA=0.381  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=217  mean=8821  med=1269  p10=3  below_floor=36%
+  [ET audit] N=331  mean=8959  med=4412
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8760  Recall=0.8742  Prec=0.8778  ↑
+    TC    Dice=0.8722  Recall=0.8677  Prec=0.8768
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000  →
+    c2/NET   Dice=0.8722  Rec=0.8676  Prec=0.8769
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0002  ECE=0.0003
+    c4-Confidence H=0.3510  unc_frac=0.500
+    FP/case=0.00  LesionRec=0.350  NSD=0.274
+    SizeDice small=0.000  med=-1.000  large=0.876
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8760  Recall=0.8742  Prec=0.8778  ↑
+    TC    Dice=0.8734  Rec=0.8697  Prec=0.8771
+    c1/ET=0.0000  c2/NET=0.8734  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.5365  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.274
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=10] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+
+  ══ TREND (last 5) ══════════════════════════════════════════════════════════
+    Ep     SegL     RWT     PWT   WTRec      c1   c3/ET      c4   Score    NSD    ET_b  GN_EMA
+     6   0.2035   0.863   0.863   0.832   0.000   0.000   0.001   0.532   0.279     N/A   0.595
+     7   0.1920   0.886   0.886   0.899   0.000   0.000   0.000   0.722   0.281     N/A   0.430
+     8   0.1868   0.880   0.880   0.871   0.000   0.000   0.000   0.502   0.297     N/A   0.371
+     9   0.1830   0.870   0.870   0.861   0.000   0.000   0.000   0.540   0.292     N/A   0.311
+    10   0.1848   0.876   0.876   0.874   0.000   0.000   0.000   0.536   0.274     N/A   0.381
+
+  Floor not met (WT_rec=0.874 c1=0.000 c2=0.873 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=10/12 elapsed=203.3s (train=197s val=6s full_val=0s data_wait=0s) seg_loss=0.1848 val_loss=0.4456 val_dice=0.4371 wt=0.8760 c1=0.0000 c2=0.8734 c3=0.0000 c4=0.0000 score=0.5365 score_src=patch best=0.7278(patch) since_best=8ep lr=0.000997 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=10  249.7 MB
+[train] ep=11/12 batch=1/440 bs=1 loss=0.2800 gn=0.45 ema=0.38 lr=9.97e-04 elapsed=0.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=20/440 bs=1 loss=0.4710 gn=0.26 ema=0.34 lr=9.97e-04 elapsed=9.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=40/440 bs=1 loss=0.0526 gn=0.11 ema=0.33 lr=9.97e-04 elapsed=18.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=60/440 bs=1 loss=0.2062 gn=0.22 ema=0.34 lr=9.97e-04 elapsed=27.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=80/440 bs=1 loss=0.2534 gn=0.30 ema=0.33 lr=9.97e-04 elapsed=36.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=100/440 bs=1 loss=0.0908 gn=0.11 ema=0.30 lr=9.97e-04 elapsed=45.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=120/440 bs=1 loss=0.3356 gn=0.43 ema=0.32 lr=9.97e-04 elapsed=54.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=140/440 bs=1 loss=0.3966 gn=0.13 ema=0.32 lr=9.97e-04 elapsed=63.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=160/440 bs=1 loss=0.1172 gn=0.17 ema=0.32 lr=9.97e-04 elapsed=72.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=180/440 bs=1 loss=0.2153 gn=0.37 ema=0.33 lr=9.97e-04 elapsed=80.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=200/440 bs=1 loss=0.0655 gn=0.42 ema=0.34 lr=9.97e-04 elapsed=89.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=220/440 bs=1 loss=0.3165 gn=0.21 ema=0.32 lr=9.97e-04 elapsed=98.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=240/440 bs=1 loss=0.1118 gn=0.26 ema=0.38 lr=9.97e-04 elapsed=107.6s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=260/440 bs=1 loss=0.2202 gn=0.15 ema=0.38 lr=9.97e-04 elapsed=116.7s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=280/440 bs=1 loss=0.0480 gn=0.14 ema=0.31 lr=9.97e-04 elapsed=125.7s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=300/440 bs=1 loss=0.3528 gn=0.15 ema=0.27 lr=9.97e-04 elapsed=134.6s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=320/440 bs=1 loss=0.3580 gn=0.33 ema=0.30 lr=9.97e-04 elapsed=143.5s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=340/440 bs=1 loss=0.1336 gn=0.24 ema=0.30 lr=9.97e-04 elapsed=152.5s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=360/440 bs=1 loss=0.1027 gn=0.20 ema=0.28 lr=9.97e-04 elapsed=161.4s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=380/440 bs=1 loss=0.2380 gn=0.82 ema=0.32 lr=9.97e-04 elapsed=170.2s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=400/440 bs=1 loss=0.0726 gn=0.16 ema=0.33 lr=9.97e-04 elapsed=179.1s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=420/440 bs=1 loss=0.0407 gn=0.30 ema=0.37 lr=9.97e-04 elapsed=188.0s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=11/12 batch=440/440 bs=1 loss=0.1621 gn=0.20 ema=0.35 lr=9.97e-04 elapsed=196.9s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=11 act_max=54.4 headroom=1204.0x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH  11  │  SegLoss=0.1796  │  LR(next)=0.0005342  │  GradNorm(mean)=0.325  GN_EMA=0.346  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=1s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=215  mean=9559  med=1040  p10=3  below_floor=35%
+  [ET audit] N=330  mean=9205  med=4423
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8765  Recall=0.8726  Prec=0.8804  →
+    TC    Dice=0.8736  Recall=0.8676  Prec=0.8796
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0001  →
+    c2/NET   Dice=0.8737  Rec=0.8667  Prec=0.8808
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0001  ECE=0.0002
+    c4-Confidence H=0.2425  unc_frac=0.000
+    FP/case=0.00  LesionRec=0.350  NSD=0.280
+    SizeDice small=0.000  med=-1.000  large=0.876
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8765  Recall=0.8726  Prec=0.8804  →
+    TC    Dice=0.8749  Rec=0.8699  Prec=0.8800
+    c1/ET=0.0000  c2/NET=0.8751  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.4307  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.280
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=11] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.873 c1=0.000 c2=0.875 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=11/12 elapsed=202.9s (train=197s val=6s full_val=0s data_wait=1s) seg_loss=0.1796 val_loss=0.4465 val_dice=0.4377 wt=0.8765 c1=0.0000 c2=0.8751 c3=0.0000 c4=0.0000 score=0.4307 score_src=patch best=0.7278(patch) since_best=9ep lr=0.000534 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=11  249.7 MB
+[train] ep=12/12 batch=1/440 bs=1 loss=0.2733 gn=0.63 ema=0.35 lr=5.34e-04 elapsed=0.8s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=20/440 bs=1 loss=0.2774 gn=0.31 ema=0.33 lr=5.34e-04 elapsed=9.2s data_wait=0.3s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=40/440 bs=1 loss=0.1738 gn=0.12 ema=0.30 lr=5.34e-04 elapsed=18.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=60/440 bs=1 loss=0.0482 gn=0.16 ema=0.32 lr=5.34e-04 elapsed=27.5s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=80/440 bs=1 loss=0.3971 gn=0.41 ema=0.32 lr=5.34e-04 elapsed=36.8s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=100/440 bs=1 loss=0.1101 gn=0.19 ema=0.31 lr=5.34e-04 elapsed=45.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=120/440 bs=1 loss=0.2577 gn=0.19 ema=0.31 lr=5.34e-04 elapsed=54.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=140/440 bs=1 loss=0.2867 gn=0.73 ema=0.30 lr=5.34e-04 elapsed=63.7s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=160/440 bs=1 loss=0.1382 gn=0.23 ema=0.36 lr=5.34e-04 elapsed=72.4s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=180/440 bs=1 loss=0.1296 gn=0.20 ema=0.30 lr=5.34e-04 elapsed=81.2s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=200/440 bs=1 loss=0.2706 gn=0.29 ema=0.34 lr=5.34e-04 elapsed=90.1s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=220/440 bs=1 loss=0.0431 gn=0.25 ema=0.28 lr=5.34e-04 elapsed=98.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=240/440 bs=1 loss=0.1942 gn=0.17 ema=0.29 lr=5.34e-04 elapsed=107.9s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=260/440 bs=1 loss=0.0835 gn=0.63 ema=0.28 lr=5.34e-04 elapsed=117.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=280/440 bs=1 loss=0.1160 gn=0.40 ema=0.26 lr=5.34e-04 elapsed=126.0s data_wait=0.4s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=300/440 bs=1 loss=0.0739 gn=0.14 ema=0.27 lr=5.34e-04 elapsed=135.0s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=320/440 bs=1 loss=0.0330 gn=0.26 ema=0.29 lr=5.34e-04 elapsed=143.9s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=340/440 bs=1 loss=0.1673 gn=0.42 ema=0.26 lr=5.34e-04 elapsed=152.8s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=360/440 bs=1 loss=0.0639 gn=0.12 ema=0.26 lr=5.34e-04 elapsed=161.7s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=380/440 bs=1 loss=0.3923 gn=0.93 ema=0.26 lr=5.34e-04 elapsed=170.6s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=400/440 bs=1 loss=0.0915 gn=0.35 ema=0.40 lr=5.34e-04 elapsed=179.5s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=420/440 bs=1 loss=0.0155 gn=0.10 ema=0.36 lr=5.34e-04 elapsed=188.4s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[train] ep=12/12 batch=440/440 bs=1 loss=0.2897 gn=0.24 ema=0.33 lr=5.34e-04 elapsed=197.3s data_wait=0.5s skips(oom/nonfinite/grad)=0/0/0 vram=0.5/2.9/2.7GB
+[ACT] ep=12 act_max=52.2 headroom=1253.7x
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  EPOCH  12  │  SegLoss=0.1759  │  LR(next)=0.0000000  │  GradNorm(mean)=0.307  GN_EMA=0.325  │  updates=440  skips(oom/nonfinite/grad)=0/0/0  data_wait=0s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [CC audit] N=216  mean=8008  med=1019  p10=3  below_floor=36%
+  [ET audit] N=329  mean=9029  med=4412
+  ── RAW ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8772  Recall=0.8828  Prec=0.8717  →
+    TC    Dice=0.8768  Recall=0.8821  Prec=0.8716
+    c1/ET    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000  →
+    c2/NET   Dice=0.8768  Rec=0.8817  Prec=0.8720
+    c3/CC    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4/ED    Dice=0.0000  Rec=0.0000  Prec=0.0000  Brier=0.0000  ECE=0.0000
+    c4-Confidence H=0.2872  unc_frac=0.000
+    FP/case=0.00  LesionRec=0.350  NSD=0.274
+    SizeDice small=0.000  med=-1.000  large=0.877
+  ── POST ────────────────────────────────────────────────────────────────────────────────
+    WT    Dice=0.8772  Recall=0.8828  Prec=0.8717  →
+    TC    Dice=0.8772  Rec=0.8828  Prec=0.8717
+    c1/ET=0.0000  c2/NET=0.8771  c3/CC=0.0000  c4/ED=0.0000
+    CombScore=0.5377  Floor=✗  FP/case=0.00  LesionRec=0.350  NSD=0.274
+────────────────────────────────────────────────────────────────────────────────────────────────────
+[CACHE ep=12] train hits=440 misses=0 evictions=0 entries=110 size=5.903GB | val hits=2 misses=0 evictions=0
+  Floor not met (WT_rec=0.883 c1=0.000 c2=0.877 c3=0.000 c4=0.000)
+[EPOCH-SUMMARY] ep=12/12 elapsed=203.3s (train=197s val=6s full_val=0s data_wait=0s) seg_loss=0.1759 val_loss=0.4444 val_dice=0.4386 wt=0.8772 c1=0.0000 c2=0.8771 c3=0.0000 c4=0.0000 score=0.5377 score_src=patch best=0.7278(patch) since_best=10ep lr=0.000000 updates=440 skips(oom/nonfinite/grad)=0/0/0 vram=0.4/2.9/2.7GB
+  [ckpt-local] ep=12  249.7 MB
+
+  ══ COMPLETE ══  Best=0.7278  WT=0.8771  TC=0.8771

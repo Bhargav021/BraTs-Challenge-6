@@ -1,2 +1,4 @@
 - [Evaluated methods](evaluated_methods.md) — verdicts for rare-class/FP fixes, architectures, losses already researched; check first
 - [Repo layout quirks](project_repo_layout.md) — literature dir is BraTS/docs/literature; v18 lives in codebase/; src/ deleted in worktree
+- [Claimable results, 2026-12-26](claimable_results_2026_12_26.md) — OOF/val/test targets, prior-art status 3a-3e, venues, leaderboard; MICCAI site bot-walled
+- [Arm E expected effect, 2026-12-27](arm_e_expected_effect_2026_12_26.md) — OpenMind MAE init: expect ~+0.01 rare_score; schedule fits; frozen probe invalid; try later

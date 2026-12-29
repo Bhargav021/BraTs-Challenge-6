@@ -15,6 +15,7 @@ Verdicts (our model v18: custom 3D U-Net, dual head WT-gated, rare-class collaps
 - FG oversampling: v18 already at 0.67 (nnU-Net 0.33); only a config tweak.
 - nnU-Net ResEnc M, MedNeXt-M: TRY LATER as strong baseline (tied on 2025 PED val, 2512.14648). Swin UNETR, STU-Net: SKIP (2404.09556). BrainSegFounder / adult-GLI pretrain: TRY LATER, needs stock architecture.
 - arXiv 2302.03868 (Generalized Surface Loss): read; useful as a how-NOT-to example (no stat tests).
+- Arm E, OpenMind MAE ResEnc-L encoder init (2412.17041), 2026-12-27: TRY LATER / low priority. Expected effect on rare_score about +0.01 (estimate, range -0.02 to +0.04), below the +0.037 the 5-fold test can detect. Full note: BraTS/docs/literature/2026-12-26-arm-e-expected-effect.md; summary in [arm_e_expected_effect_2026_12_26.md](arm_e_expected_effect_2026_12_26.md). Do not re-research.
 
 **Why:** avoid re-researching; the user wants a decision-ready novelty path for the project.
 **How to apply:** grep this file before any new search; extend rather than duplicate.

@@ -1,0 +1,20 @@
+# P0F2: control: B0 from a random start; against configs/b0_kaggle.yaml: this fold, 72 epochs, seed, no in-training full val.
+# docs/PROBE-PROTOCOL-3.md; do not edit after the freeze.
+recipe: b0
+cache: v2
+data_dir: /kaggle/input/brats-cache-v2-a0
+splits_file: configs/cv5/fold2.json
+batch_size: 1
+accum_steps: 1
+num_workers: 1
+no_early_stopping: true
+embed_analysis_every: 0
+prob_map_interval: 0
+full_val_interval: 0      # no in-training val: the last epoch is scored offline
+patches_per_scan_val: 1
+patch_val_ids: BraTS-PED-00097-000   # log only: the val case with the largest minimum voxel count over the four tissues
+output_dir: /kaggle/working/P0F2
+epochs: 72
+snapshot_every: 72
+lr: 0.01
+seed: 303
