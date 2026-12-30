@@ -1,6 +1,7 @@
 """Kaggle 2xT4 kernel for docs/PROBE-PROTOCOL-3.md. KIND is set by scripts/kaggle/push_probes3.sh.
 
 P0F0..P0F4, EF0..EF4   one run: train on the fold, then predict its val cases (both GPUs) with softmax maps
+HF0..HF4               half the training patients (experiments/half_data/CARD.md); HF01 = two folds in one kernel
 P0F12, P0F34 ...       two P0 runs, one after the other, in one kernel (each as above; output in /kaggle/working/<run>)
 smoke3                 P0F0 and EF0 with 48 train cases, 1 patch per scan, 2 predicted cases and 6 epochs, so that E passes all
                        three phases of its schedule (decoder only, whole network rising, poly)
@@ -25,6 +26,7 @@ IN, WORK, PKG = os.environ.get("PROBES3_IN", "/kaggle/input"), os.environ.get("P
 BUDGET_MIN = int(os.environ.get("PROBES3_BUDGET_MIN", 630))   # training minutes from the kernel start: Kaggle stops a session at 12 h
 SMOKE, EPOCHS, py = KIND.startswith("smoke"), 6 if KIND.startswith("smoke") else 72, sys.executable
 ENC_SHA = "7a847af785635335c00e711d16ff4d225d86ecd5992b14c059df2b520e3ee933"
+P0_CODE_SHA = "e3ee4ef0b5cb8965e7444bf229b93f3ce588605bc48e5cec0f810f342d6bbb03"   # H is compared with the finished P0 runs, so its code must be theirs
 NEED_GB = 6   # estimate for E: resume 0.8 + its temporary copy 0.8 + best 0.4 + last snapshot 0.4 + maps < 0.1 = 2.5; P0 about 0.8
 env = {**os.environ, "PYTHONPATH": f"{PKG}:{PKG}/Evals", "PYTHONUNBUFFERED": "1", "NCCL_P2P_DISABLE": "1"}
 
@@ -39,11 +41,19 @@ def runs_of(kind):
     return tuple(f"{arm}F{k}" for k in folds)
 
 
+def cfg_dir(run):
+    return "configs/half_data" if run[0] == "H" else "configs/probes3"
+
+
+def split_of(run):
+    return f"configs/{'half_data' if run[0] == 'H' else 'cv5'}/fold{run[-1]}.json"
+
+
 def train_cmd(run: str, data: str, enc: "str | None", ngpu: int, elapsed_min: int) -> str:
     """torchrun command of one run, cut off BUDGET_MIN minutes after the kernel start (a hanging run must not eat the session).
     Batch 2 per step either way: 2 GPUs x 1 patch (the config), or 1 GPU x 2 patches."""
     return (f"timeout -k 60 {max(1, BUDGET_MIN - elapsed_min)}m {py} -m torch.distributed.run --standalone --nproc_per_node={ngpu} -m src.train "
-            f"--config configs/probes3/{run}.yaml --data-dir {data} --output-dir {WORK}/{run}" + (" --batch-size 2" if ngpu == 1 else "")
+            f"--config {cfg_dir(run)}/{run}.yaml --data-dir {data} --output-dir {WORK}/{run}" + (" --batch-size 2" if ngpu == 1 else "")
             + (f" --encoder-init {enc}" if run[0] == "E" else "")
             + (f" --epochs {EPOCHS} --snapshot-every {EPOCHS} --patches-per-scan-train 1 --splits-file /tmp/smoke_split.json" if SMOKE else ""))
 
@@ -79,11 +89,11 @@ def sh(cmd, log=None, gpu=None, check=True):
         sys.exit(f"ERROR rc={p.returncode}: {cmd}")
 
 
-def check_split(split, data):
+def check_split(split, data, n=259):
     s = json.load(open(split))
     ids = [i.removesuffix(".pt") for i in s["train_ids"] + s["val_ids"]]
-    if len(ids) != 259 or len(set(ids)) != 259:
-        sys.exit(f"ERROR: {split}: {len(ids)} ids, {len(set(ids))} unique, expected 259")
+    if len(ids) != n or len(set(ids)) != n:
+        sys.exit(f"ERROR: {split}: {len(ids)} ids, {len(set(ids))} unique, expected {n}")
     bad = [i for i in ids if not os.path.isfile(f"{data}/{i}.pt") or not os.path.getsize(f"{data}/{i}.pt")]
     if bad:
         sys.exit(f"ERROR: {len(bad)} case files of {split} missing or empty in {data}: {bad[:5]}")
@@ -92,18 +102,25 @@ def check_split(split, data):
 def check_config(run, data):
     """Parse with the real parser (this also imports the trainer and infer.py), then compare with protocol section 4."""
     r = subprocess.run([py, "-c", "import json, sys; from src import infer as I; print(json.dumps(vars(I.B.parse_args(sys.argv[1:]))))",
-                        "--config", f"configs/probes3/{run}.yaml"], cwd=PKG, env=env, capture_output=True, text=True)
+                        "--config", f"{cfg_dir(run)}/{run}.yaml"], cwd=PKG, env=env, capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"ERROR: config of {run} does not parse:\n{r.stderr[-3000:]}")
     a, fold = json.loads(r.stdout.splitlines()[-1]), int(run[-1])
     # output_dir is the frozen config's value; train_cmd passes --output-dir WORK/run
-    want = {"arch": "resencl" if run[0] == "E" else "plain", "seed": 301 + fold, "lr": 1e-3 if run[0] == "E" else 1e-2, "epochs": 72, "splits_file": f"configs/cv5/fold{fold}.json",
+    want = {"arch": "resencl" if run[0] == "E" else "plain", "seed": 301 + fold, "lr": 1e-3 if run[0] == "E" else 1e-2, "epochs": 72, "splits_file": split_of(run),
             "output_dir": f"/kaggle/working/{run}", "recipe": "b0", "cache": "v2", "init_from": None, "batch_size": 1, "accum_steps": 1,
-            "patches_per_scan_train": 4, "snapshot_every": 72, "naming_loss": False, "cc_bank": None, "absent_dice": False,
+            "patches_per_scan_train": 8 if run[0] == "H" else 4, "snapshot_every": 72, "naming_loss": False, "cc_bank": None, "absent_dice": False,
             "presence_head": False, "no_aug": False, "hard_cases": None}
     if bad := {k: (a[k], v) for k, v in want.items() if a[k] != v}:
         sys.exit(f"ERROR: config of {run}, (found, expected): {bad}")
-    check_split(f"{PKG}/{a['splits_file']}", data)
+    if run[0] != "H":
+        return check_split(f"{PKG}/{a['splits_file']}", data)
+    h, full = (json.load(open(f"{PKG}/{f}")) for f in (a["splits_file"], f"configs/cv5/fold{fold}.json"))
+    if h["val_ids"] != full["val_ids"] or len(h["train_ids"]) != 104 or not set(h["train_ids"]) <= set(full["train_ids"]):
+        sys.exit(f"ERROR: {run}: not 104 of P0's training patients with P0's val patients")
+    if (got := code_sha()) != P0_CODE_SHA:
+        sys.exit(f"ERROR: {run}: code hash {got} is not P0's {P0_CODE_SHA}")
+    check_split(f"{PKG}/{a['splits_file']}", data, 104 + len(full["val_ids"]))
 
 
 def merge_meta(out, n):
@@ -159,7 +176,7 @@ def main():
 
     for run in runs:
         t_run = time.time()
-        d, e, split = f"{WORK}/{run}", run[0] == "E", f"configs/cv5/fold{run[-1]}.json"
+        d, e, split = f"{WORK}/{run}", run[0] == "E", split_of(run)
         n_val = json.load(open(f"{PKG}/{split}"))["n_val"]
         if SMOKE:
             s = json.load(open(f"{PKG}/{split}"))

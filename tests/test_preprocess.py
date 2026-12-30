@@ -1,4 +1,5 @@
 """Cache v2 build + native inverse (ADR-001). Synthetic LPS NIfTI volumes; one real-case check."""
+import os
 import csv
 import fcntl
 import hashlib
@@ -746,7 +747,7 @@ def test_main_unknown_id_is_an_error(tmp_path):
 REAL = Path(CFG["paths"]["train_root"]) / "BraTS-PED-00008-000"
 
 
-@pytest.mark.skipif(not REAL.is_dir(), reason="raw case BraTS-PED-00008-000 not available")
+@pytest.mark.skipif(not os.path.isdir(REAL), reason="raw case BraTS-PED-00008-000 not available")
 def test_f16_storage_error():
     x64, seg, _ = pp.load_raw(REAL)
     mask = pp.head_mask(x64, CFG["head_mask"]["dilate"])

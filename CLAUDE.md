@@ -17,16 +17,17 @@ six regions (ET, NET, CC, ED, TC, WT). Plain voxel-wise Dice is a proxy only —
 report it as if it were the challenge score.
 
 ## Repository layout
+- `CODEMAP.md` — code outline: the live path, and which files are in P0's code hash. Read it before editing code; update it when a step moves
 - `configs/*.yaml` — one file per experiment; never hardcode hyperparameters in code
 - `docs/` — PROGRESS.md, DECISIONS.md, OPEN-QUESTIONS.md, MODEL-REFERENCE.md, ADR-001, literature/. The docs now live in the
   vault, `/home/bhargav/BraTS2025/BraTS/docs/`. The repo's own `docs/` is deleted; do not restore it.
 - `legacy/preprocessing/` — retired preprocessing code, provenance only
 
-### Research state (updated 2026-12-27)
-- **Read `/home/bhargav/BraTS2025/BraTS/docs/FINDINGS.md` before researching, testing or proposing anything.** It is the ledger of settled
-  results (baselines, where the score is lost, closed levers, power facts), with one evidence path per line. Add a line whenever a result lands.
-- Current baseline: plain nnU-Net recipe (B0 / P0, `--recipe b0`). Round 3 (`docs/PROBE-PROTOCOL-3.md`): P0 has 5 valid folds; arm E is not started.
-  The T check (tumour-relative channels, CPU) is in `experiments/probes3/t_check/`. Pending user decisions are at the top of `OPEN-QUESTIONS.md`.
+### Research state (updated 2026-12-28)
+- **Start at `/home/bhargav/BraTS2025/BraTS/docs/MAP.md`** (one page: scan to decision). Then read `FINDINGS.md` in the same folder before researching, testing or proposing anything:
+  it is the ledger of settled results, one evidence path per line. Add a line whenever a result lands.
+- Goal: a conclusive, positive improvement for pediatric tumour segmentation, written up as a paper. A paper made only of negative results is not the goal (user, 2026-12-28).
+- Base: P0 (plain nnU-Net recipe, five folds, 259 patients). Round 3 is closed; arm E is not run (D-027).
 
 ### Current state (2026-12-19)
 - **Data path: built (cache v2, ADR-001).** `src/data/preprocess.py` builds the cache and holds
@@ -69,11 +70,13 @@ report it as if it were the challenge score.
 - Colab bridge (CLI, live notebook, Drive fallback): see the `colab-bridge` skill.
 
 ## Working agreements with me (the human)
-- Explain before you implement anything architectural. Give me the tradeoff, not just the code.
-- When a decision needs my input, append it to `docs/OPEN-QUESTIONS.md` and tell me — don't guess.
-- After any substantive session, update `docs/PROGRESS.md` and `docs/DECISIONS.md`.
-- I want to learn this domain, not just ship it. Flag papers/concepts I should read in
-  `docs/OPEN-QUESTIONS.md` under "Reading for me".
+- **You drive, I confirm bounds (2026-12-28).** You decide and report: code, tests, CPU analysis, literature, docs, dropping ideas that fail their rule.
+  I confirm: the research question, GPU spending, changes to data, folds or scorer, commits, deletions, anything made public. If I am silent, continue inside
+  the approved bounds and queue the rest in `OPEN-QUESTIONS.md` (at most five open entries, each with a recommendation).
+- **One active experiment.** Before a run, write `experiments/<name>/CARD.md`: question, predicted number, what each outcome means, stop rule.
+  Do not run it if its expected effect is below what the test can detect.
+- After a run: read the log, try to break the result, then update `FINDINGS.md`, `PROGRESS.md`, `DECISIONS.md` and, if a step changed, `MAP.md`.
+- I want to learn this domain, not just ship it. Explain one concept per card in plain words, using our own cases.
 
 ## Delegation policy
 Use subagents for anything that generates volume you won't reference again — literature

@@ -45,8 +45,8 @@ Spec: `/home/bhargav/BraTS2025/BraTS/docs/ADR-001-preprocessing-cache-v2.md`.
 - Run order sets the channel count. A0 has 4. A1 adds `grad_channels = [t2f, t1c]`, so 6.
   A3 adds `clahe_mods = [t1c]` to A1, so 7. A2 (t2f CLAHE) is dismissed.
 - Smoke-test every channel count the config can produce. Report each one.
-- Trainer location (user decision, 2026-12-19): `codebase/Bratsv18.py`, edited in place. There is
-  no `src/train.py` and no Bratsv19. Plan:
+- Trainer location (user decision, 2026-12-19): `codebase/Bratsv18.py`, edited in place. `src/train.py`
+  is the only entry point; there is no Bratsv19. Current base: `src/models/plain_unet.py` (P0). Plan:
   `/home/bhargav/BraTS2025/BraTS/docs/superpowers/plans/2026-12-19-bratsv18-cache-v2-training.md`.
 - Two val cases are source defects that the cache stores faithfully: 00281 (about 40-45 degrees
   of yaw, FOV truncation) and 00287 (about 25-30 degrees of pitch, about 10 degrees of roll).

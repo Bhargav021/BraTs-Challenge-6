@@ -23,7 +23,7 @@ HOURS = 5.0   # GPU hours per fold that must be left before a launch (one fold i
 
 def folds(run: str) -> set:
     """Single runs a kernel holds: P0F12 -> {P0F1, P0F2}; any other name stands for itself."""
-    m = re.fullmatch(r"(P0|E)F([0-4]+)", run)
+    m = re.fullmatch(r"(P0|E|H)F([0-4]+)", run)
     if m and len(set(m[2])) < len(m[2]):
         sys.exit(f"{run} names a fold twice")
     return {f"{m[1]}F{k}" for k in m[2]} if m else {run}
@@ -89,7 +89,7 @@ def launch(cfg, run):
     env, q, need = envs[name], quota(envs[name]), HOURS * len(folds(run))
     if float(q["remaining"].rstrip("h")) < need:
         sys.exit(f"{name}: {q['remaining']} GPU left, {need} h needed; refresh {q['refreshAt']}")
-    for d in ["probes3-pkg", "brats-cache-v2-a0"] + ["resencl-openmind-mae"] * run.startswith("E"):
+    for d in ["halfdata-pkg" if run.startswith("HF") else "probes3-pkg", "brats-cache-v2-a0"] + ["resencl-openmind-mae"] * run.startswith("E"):
         if kaggle(env, "datasets", "status", f"{DATA_OWNER}/{d}")[0]:
             sys.exit(f"{name} cannot read {DATA_OWNER}/{d}; its owner must share it with {env['KERNEL_OWNER']}")
     print(f"{run} on {name} ({env['KERNEL_OWNER']}), {q['remaining']} GPU left", flush=True)

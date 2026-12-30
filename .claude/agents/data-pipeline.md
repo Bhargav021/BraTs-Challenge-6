@@ -149,7 +149,7 @@ keys `cache_v2_base` and `cache_v2_clahe`. Every new run reads cache v2.
 
 **Trainer**
 - Cache v2 training lives in `codebase/Bratsv18.py`, edited in place (user decision, 2026-12-19).
-  The old code stays on GitHub. There is no `src/train.py` and no Bratsv19.
+  The old code stays on GitHub. `src/train.py` is the only entry point (it runs its `main()`); there is no Bratsv19.
 - Plan: `/home/bhargav/BraTS2025/BraTS/docs/superpowers/plans/2026-12-19-bratsv18-cache-v2-training.md`.
 
 ## Legacy caches (frozen/retired)

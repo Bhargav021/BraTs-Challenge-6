@@ -1,0 +1,21 @@
+# HF0: P0F0 with half of its training patients and twice the patches per patient, so the same 416 steps per epoch.
+# experiments/half_data/CARD.md; do not edit after the freeze.
+recipe: b0
+cache: v2
+data_dir: /kaggle/input/brats-cache-v2-a0
+splits_file: configs/half_data/fold0.json
+batch_size: 1
+accum_steps: 1
+num_workers: 1
+no_early_stopping: true
+embed_analysis_every: 0
+prob_map_interval: 0
+full_val_interval: 0      # no in-training val: the last epoch is scored offline
+patches_per_scan_val: 1
+patch_val_ids: BraTS-PED-00167-000   # log only: the val case with the largest minimum voxel count over the four tissues
+output_dir: /kaggle/working/HF0
+epochs: 72
+snapshot_every: 72
+lr: 0.01
+seed: 301
+patches_per_scan_train: 8   # P0: 4

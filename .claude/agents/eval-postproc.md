@@ -46,8 +46,7 @@ Layout guard:
 - Guard on `meta["version"] == "v2.0"` and `meta["layout"] == "RAS"`, never on array shape.
   `load_case(base_path, clahe_path=None, clahe_mods=None)` already raises if the sidecar version,
   layout, bbox or shape differ from the base. A3 loads only CLAHE(t1c): pass `clahe_mods=["t1c"]`; None appends every sidecar channel (t2f, t1c).
-- `Evals/src/infer.py` guards by shape today (`TRAIN_HW = (240, 155)`), so it rejects every
-  v2 file. Its v2 reader must use the meta guard above.
+- `Evals/src/infer.py` reads cache v2 (meta guard above). The shape guard applies to legacy v18 checkpoints only.
 - Never score v2 predictions against a legacy cache label, or the reverse.
 
 Inference and output:
