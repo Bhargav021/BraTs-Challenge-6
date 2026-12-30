@@ -1,0 +1,8 @@
+second network R1, 39 patients (a second network, not new patients)
+baseline               ckpt/rare [0.5113 0.2718] Dice {'ET': 0.495, 'NET': 0.834, 'CC': 0.106, 'ED': 0.191, 'TC': 0.906, 'WT': 0.923} FA ET CC ED [2 9 3]
+ED +1.5                ckpt/rare [0.5136 0.2768] Dice {'ET': 0.495, 'NET': 0.832, 'CC': 0.106, 'ED': 0.2, 'TC': 0.905, 'WT': 0.923} FA ET CC ED [2 9 3]
+ET -1.5                ckpt/rare [0.5128 0.2752] Dice {'ET': 0.503, 'NET': 0.833, 'CC': 0.106, 'ED': 0.191, 'TC': 0.906, 'WT': 0.923} FA ET CC ED [1 9 3]
+ED change ckpt +0.00233 rare +0.00503 false-alarm cases 3 -> 3
+VETO ED KEEP
+ET change ckpt +0.00152 rare +0.00340 false-alarm cases 2 -> 1
+VETO ET KEEP
