@@ -1,0 +1,19 @@
+patients 259 with a brightness rule 135
+picks per fold (ET shift, CC weight) [(-1.5, 4), (-1.5, 4), (-1.5, 4), (-1.5, 0), (-1.5, 4)]
+-- fixed settings (descriptive only)
+(0, 0)                 ckpt/rare [0.4897 0.2772] Dice {'ET': 0.535, 'NET': 0.787, 'CC': 0.225, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [20 43 29]
+(-1.5, 0)              ckpt/rare [0.4919 0.2815] Dice {'ET': 0.541, 'NET': 0.787, 'CC': 0.226, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [15 43 29]
+(0, 4)                 ckpt/rare [0.4907 0.2794] Dice {'ET': 0.535, 'NET': 0.786, 'CC': 0.234, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [20 41 29]
+(-1.5, 4)              ckpt/rare [0.4926 0.2831] Dice {'ET': 0.541, 'NET': 0.786, 'CC': 0.235, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [15 41 29]
+-- primary: cross-fitted pick
+cross-fitted           ckpt/rare [0.4915 0.2808] Dice {'ET': 0.541, 'NET': 0.786, 'CC': 0.229, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [15 43 29]
+ckpt change +0.0018  95% [-0.0006, +0.0041]
+rare change +0.0036  95% [-0.0011, +0.0080]
+per fold rare change [0.0077, 0.0057, 0.0038, 0.0006, -0.0012]
+-- second network R1, 39 patients, frozen setting (-1.5, 4) with a brightness rule 22
+R1 as is               ckpt/rare [0.5113 0.2718] Dice {'ET': 0.495, 'NET': 0.834, 'CC': 0.106, 'ED': 0.191, 'TC': 0.906, 'WT': 0.923} FA ET CC ED [2 9 3]
+R1 frozen setting      ckpt/rare [0.5133 0.2761] Dice {'ET': 0.504, 'NET': 0.831, 'CC': 0.117, 'ED': 0.191, 'TC': 0.906, 'WT': 0.923} FA ET CC ED [1 9 3]
+R1 change ckpt +0.0020 rare +0.0043
+part 1 (259): rare lower bound -0.00111 > 0: False; FA [15, 43, 29] <= [20, 43, 29]: True
+part 2 (39): rare change +0.00428 >= 0: True
+VERDICT FAIL
