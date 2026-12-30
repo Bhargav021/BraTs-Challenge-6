@@ -21,5 +21,10 @@ The graph (`graphify-out/`) is local and not in git. `.graphifyignore` leaves ou
 - `scripts/kaggle/probes3.py` is outside the code hash, but inside the freeze of `experiments/half_data/`.
 - `Bratsv8.py` to `Bratsv16.py`, `3DdensTransModel.py`, `legacy/` and the notebooks are history. Nothing live imports them.
 
+## Studies on fixed P0 maps (CPU, no training)
+- `experiments/naming_diag/`: where CC and ED naming fails; `ed/` holds the ED part. Exploratory scripts, kept as evidence.
+- `experiments/cut_fix/` (failed), `experiments/t2_stretch/` (failed), `experiments/offset_check/` (frozen; its `half` step waits for the half-data verdict), `experiments/cyst_reader/` (parked).
+- `offset_check` and `t2_stretch` reuse `cut_fix.py` and `naming_diag/c_full.py`. `offset_check/DEPS.sha256` freezes those files: do not edit them before that check has run.
+
 ## Tests
 `.venv-eval/bin/pytest`. Half-data: `eval-tests/test_half_data.py`. Trainer: `test_b0.py`, `test_bratsv18*.py`. Kaggle kernel: `test_probes3_infer.py`. Scorer: `test_evaluate*.py`.

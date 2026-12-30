@@ -237,6 +237,10 @@ to try first, and the evidence that would make it go further or stop.
 | C | CC transplant between patients, on top of B (`--cc-bank`) | — | — | — | **dropped** D-022: B + C -0.061; 11 more CC false-alarm cases |
 | E | Pretrained encoder (ResEnc-L, OpenMind MAE) | PROBE-PROTOCOL-3 (frozen) | protocol 3 pass rule | — | built and smoke-tested (D-024); control folds P0 running, E waits for hardware |
 | — | WT gate | — | — | — | **dropped** 2026-12-21 (user) |
+| — | ET / CC naming cut fix on saved maps | ET -1.5, CC brightness rule, cross-fitted | — | — | **failed** 2026-12-30: rare_score +0.0036 [-0.0011, +0.0080] (`experiments/cut_fix/RESULTS.md`) |
+| — | T2W contrast stretch at test time | factor 1.5 | — | — | **failed** 2026-12-30 by one CC false-alarm case (46, limit 45); rare_score +0.0080 [+0.0014, +0.0150] (`experiments/t2_stretch/RESULTS.md`) |
+| — | ED cut against background; small ED network on P0's output | 1 to 5 logits; 4 mm grid, 300 steps | — | — | **closed** 2026-12-30: ED Dice falls, ED false-alarm cases rise (`experiments/naming_diag/ed/`) |
+| — | ED +1.5 and ET -1.5 inside the tumour | fixed | passes on the half-data maps | fails there | **frozen**, not adopted (`experiments/offset_check/CARD.md`) |
 
 ## 10. Rules for every change
 
@@ -270,6 +274,7 @@ to try first, and the evidence that would make it go further or stop.
 
 ## 11. Change log
 
+- 2026-12-30 (D-029): no threshold, loss, data or inference setting changed. Two naming shifts wait for one frozen check on the half-data maps.
 - 2026-12-21 (D-019): B0 checkpoint re-selected = ep095 (D-018 score, ep050–100 val); post-processing tuned on ep095
   train: WT 200, components NET 100 / ET 100 / CC 50 / ED 400, volume rule off. Val 0.4997 → 0.5164. `SCORE_DEF`
   `d018_strict_f1ckpt_gdice_gnsd+pp_d019`.

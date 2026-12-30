@@ -1,0 +1,16 @@
+== all (259 patients)
+P0                     ckpt/rare [0.4897 0.2772] Dice {'ET': 0.535, 'NET': 0.787, 'CC': 0.225, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [20 43 29]
+stretched              ckpt/rare [0.4932 0.2852] Dice {'ET': 0.536, 'NET': 0.785, 'CC': 0.229, 'ED': 0.17, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [18 46 31]
+checkpoint score change +0.0035  95% [+0.0001, +0.0070]
+rare_score change +0.0080  95% [+0.0014, +0.0150]
+ED Dice change +0.0083  95% [-0.0018, +0.0209]
+== not in the pilot (209 patients)
+P0                     ckpt/rare [0.4812 0.2552] Dice {'ET': 0.518, 'NET': 0.798, 'CC': 0.181, 'ED': 0.141, 'TC': 0.861, 'WT': 0.886} FA ET CC ED [18 33 26]
+stretched              ckpt/rare [0.4842 0.2622] Dice {'ET': 0.516, 'NET': 0.796, 'CC': 0.181, 'ED': 0.151, 'TC': 0.86, 'WT': 0.886} FA ET CC ED [17 36 28]
+checkpoint score change +0.0031  95% [-0.0006, +0.0071]
+rare_score change +0.0071  95% [-0.0001, +0.0150]
+ED Dice change +0.0106  95% [-0.0015, +0.0259]
+per fold checkpoint score change [0.0049, 0.0018, 0.0044, 0.0092, -0.0016]
+per fold rare_score change [0.0114, 0.004, 0.0086, 0.0187, -0.0007]
+rare lower bound (259) +0.00143 > 0; rare change (209) +0.00709 > 0; false alarms [18, 46, 31] <= [20, 45, 31]
+VERDICT FAIL
