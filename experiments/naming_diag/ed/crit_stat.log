@@ -1,0 +1,8 @@
+cut gain 0.0035 | top patient BraTS-PED-00148-000 ED vox 10193 fold 0 ED F1/Dice/NSD P0 [0.25 0.08 0.13] new [0.8  0.12 0.05] | without it 0.0028 without top 3 0.0019 | ED Dice up/down 27 12
++1.5 gain 0.0054 | top patient BraTS-PED-00003-000 ED vox 1830 fold 4 ED F1/Dice/NSD P0 [0. 0. 0.] new [1.   0.35 0.21] | without it 0.0037 without top 3 0.0012 | ED Dice up/down 31 11
++1.5 gated gain 0.0020 | top patient BraTS-PED-00155-000 ED vox 7026 fold 3 ED F1/Dice/NSD P0 [1.   0.47 0.15] new [1.   0.47 0.16] | without it 0.0016 without top 3 0.0010 | ED Dice up/down 28 11
+rule chosen on 4 folds, scored on the 5th: picks ['+1.5', '+1.5', '+1.5', '+1.5', 'cut'] rare +0.0032 [-0.0001  0.0071]
+39 set: found 39 ED>10 7 P0 shows ED 11 | already visible on P0 maps for these 39: {'cut': 0.0012, 'gated global offset': 0.0017, '+1.5': 0.0122, '+1.5 gated': 0.0018}
+cut 39-patient draw (7 ED): sd 0.0032 P(change>=0) 0.84 if the true mean gain were 0: 0.43 | 39-draw lets cut beat +1.5 by .002: 0.30
++1.5 39-patient draw (7 ED): sd 0.0069 P(change>=0) 0.77 if the true mean gain were 0: 0.36 
++1.5 gated 39-patient draw (7 ED): sd 0.0024 P(change>=0) 0.81 if the true mean gain were 0: 0.47 

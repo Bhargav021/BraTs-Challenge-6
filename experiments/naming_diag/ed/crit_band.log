@@ -1,0 +1,43 @@
+patients 59 | share of true ED within 2 voxels of its border: pooled 0.55 patient mean 0.75; within 1: pooled 0.30 mean 0.51 | no true ED left after drop 2: 10 under 100 voxels left: 13 | jittered against original ED Dice 0.75
+P0 Dice per view {'all voxels': np.float64(0.326), 'drop 1': np.float64(0.358), 'drop 2': np.float64(0.358), 'random border jitter': np.float64(0.297), 'ED grown 1': np.float64(0.31), 'ED shrunk 1': np.float64(0.298)}
+cut                                 all voxels            +0.0217 [+0.0074, +0.0378] sd 0.060
+cut                                 drop 1                +0.0123 [-0.0055, +0.0310] sd 0.071
+cut                                 drop 2                +0.0044 [-0.0162, +0.0256] sd 0.081
+cut                                 random border jitter  +0.0242 [+0.0111, +0.0389] sd 0.054
+cut                                 ED grown 1            +0.0325 [+0.0185, +0.0480] sd 0.057
+cut                                 ED shrunk 1           +0.0058 [-0.0079, +0.0208] sd 0.056
++1.5                                all voxels            +0.0261 [+0.0121, +0.0439] sd 0.064
++1.5                                drop 1                +0.0281 [+0.0090, +0.0535] sd 0.089
++1.5                                drop 2                +0.0308 [+0.0052, +0.0649] sd 0.120
++1.5                                random border jitter  +0.0241 [+0.0121, +0.0391] sd 0.054
++1.5                                ED grown 1            +0.0254 [+0.0147, +0.0385] sd 0.047
++1.5                                ED shrunk 1           +0.0232 [+0.0061, +0.0463] sd 0.080
+known-true fix of 5% of missed ED   all voxels            +0.0447 [+0.0348, +0.0554] sd 0.040
+known-true fix of 5% of missed ED   drop 1                +0.0292 [+0.0206, +0.0385] sd 0.036
+known-true fix of 5% of missed ED   drop 2                +0.0254 [+0.0159, +0.0366] sd 0.041
+known-true fix of 5% of missed ED   random border jitter  +0.0277 [+0.0213, +0.0343] sd 0.026
+known-true fix of 5% of missed ED   ED grown 1            +0.0271 [+0.0217, +0.0328] sd 0.022
+known-true fix of 5% of missed ED   ED shrunk 1           +0.0249 [+0.0165, +0.0339] sd 0.034
+known-true fix of 10% of missed ED  all voxels            +0.0834 [+0.0655, +0.1017] sd 0.071
+known-true fix of 10% of missed ED  drop 1                +0.0569 [+0.0404, +0.0746] sd 0.068
+known-true fix of 10% of missed ED  drop 2                +0.0521 [+0.0333, +0.0743] sd 0.082
+known-true fix of 10% of missed ED  random border jitter  +0.0564 [+0.0433, +0.0700] sd 0.053
+known-true fix of 10% of missed ED  ED grown 1            +0.0524 [+0.0417, +0.0634] sd 0.042
+known-true fix of 10% of missed ED  ED shrunk 1           +0.0467 [+0.0313, +0.0634] sd 0.063
+known-true fix of 20% of missed ED  all voxels            +0.1540 [+0.1217, +0.1869] sd 0.128
+known-true fix of 20% of missed ED  drop 1                +0.1082 [+0.0778, +0.1408] sd 0.125
+known-true fix of 20% of missed ED  drop 2                +0.0990 [+0.0661, +0.1361] sd 0.139
+known-true fix of 20% of missed ED  random border jitter  +0.1043 [+0.0812, +0.1274] sd 0.092
+known-true fix of 20% of missed ED  ED grown 1            +0.0998 [+0.0798, +0.1204] sd 0.080
+known-true fix of 20% of missed ED  ED shrunk 1           +0.0837 [+0.0572, +0.1122] sd 0.109
+cut added voxels: deep true ED / within 2 of border / deep not ED [26267 79273 89191] removed [ 1236 10012  3099]
++1.5 added voxels: deep true ED / within 2 of border / deep not ED [22488 45446 38415] removed [  4 162 717]
+85 s
+influence cut all voxels mean 0.0217 without top 1 0.0175 without top 3 0.0110 | up 21 down 8
+influence cut drop 2 mean 0.0044 without top 1 -0.0008 without top 3 -0.0076 | up 14 down 16
+influence +1.5 all voxels mean 0.0261 without top 1 0.0204 without top 3 0.0139 | up 24 down 9
+influence +1.5 drop 2 mean 0.0308 without top 1 0.0208 without top 3 0.0065 | up 21 down 14
++1.5 minus cut all voxels +0.0044 [-0.0121  0.0241]
++1.5 minus cut drop 2 +0.0263 [-0.0008  0.0608]
++1.5 minus cut ED shrunk 1 +0.0174 [-0.0011  0.0407]
+share of a true gain that survives drop 2: 0.57; so expected for the cut 0.0123, SE 0.0106, chance the lower bound is above 0: 0.21

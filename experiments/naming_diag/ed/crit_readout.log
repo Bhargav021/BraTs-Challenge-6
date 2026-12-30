@@ -1,0 +1,9 @@
+patients 41 border share ED 0.36 NET 0.12
+logit  all voxels      within-patient AUC all 0.774 | border out minus all -0.000 [-0.023, +0.024] | border out minus random out -0.002 [-0.007, +0.004] n 41
+logit  interior voxels within-patient AUC all 0.825 | border out minus all +0.002 [-0.022, +0.029] | border out minus random out -0.003 [-0.007, +0.001] n 35
+dec0   all voxels      within-patient AUC all 0.777 | border out minus all -0.001 [-0.021, +0.016] | border out minus random out -0.003 [-0.013, +0.003] n 41
+dec0   interior voxels within-patient AUC all 0.838 | border out minus all +0.007 [-0.003, +0.022] | border out minus random out +0.000 [-0.005, +0.006] n 35
+dec1   all voxels      within-patient AUC all 0.766 | border out minus all +0.009 [-0.008, +0.030] | border out minus random out +0.007 [-0.004, +0.018] n 41
+dec1   interior voxels within-patient AUC all 0.812 | border out minus all +0.001 [-0.013, +0.014] | border out minus random out -0.002 [-0.011, +0.007] n 35
+dec2   all voxels      within-patient AUC all 0.778 | border out minus all +0.003 [-0.028, +0.032] | border out minus random out +0.006 [-0.010, +0.026] n 41
+dec2   interior voxels within-patient AUC all 0.807 | border out minus all +0.008 [-0.012, +0.032] | border out minus random out +0.001 [-0.008, +0.010] n 35

@@ -1,0 +1,18 @@
+patients 259 any ED 90 >10 voxels 59 false-alarm cases 29
+P0                                               ED Dice 0.161  change +0.000 [+0.000, +0.000]  patients with >10 vox 0.326
+raw argmax                                       ED Dice 0.125  change -0.036 [-0.057, -0.019]  patients with >10 vox 0.347
+fix ED called NET                                ED Dice 0.491  change +0.330 [+0.261, +0.407]  patients with >10 vox 0.702
+fix ED called ET/CC                              ED Dice 0.180  change +0.018 [+0.004, +0.042]  patients with >10 vox 0.363
+fix ED called BG                                 ED Dice 0.339  change +0.177 [+0.128, +0.228]  patients with >10 vox 0.508
+fix NET called ED                                ED Dice 0.184  change +0.023 [+0.011, +0.037]  patients with >10 vox 0.371
+fix BG called ED                                 ED Dice 0.175  change +0.014 [+0.008, +0.022]  patients with >10 vox 0.344
+fix ET/CC called ED                              ED Dice 0.163  change +0.001 [+0.000, +0.002]  patients with >10 vox 0.328
+fix both NET-ED errors                           ED Dice 0.520  change +0.359 [+0.291, +0.433]  patients with >10 vox 0.760
+all names inside P0 tumour                       ED Dice 0.755  change +0.594 [+0.523, +0.665]  patients with >10 vox 0.846
+true ED or nothing: drop false-alarm cases only  ED Dice 0.213  change +0.052 [+0.033, +0.077]  patients with >10 vox 0.326
+true ED called BG/ET/NET/CC/ED, mean over 59: [0.226 0.018 0.412 0.018 0.326]  voxel-pooled: [0.154 0.026 0.284 0.005 0.531]
+predicted ED is truly BG/ET/NET/CC/ED, mean over 79 [0.207 0.007 0.457 0.011 0.318]  voxel-pooled [0.117 0.01  0.25  0.008 0.615]
+Dice in the 59, sorted: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.06, 0.08, 0.11, 0.15, 0.23, 0.26, 0.26, 0.32, 0.34, 0.36, 0.37, 0.39, 0.39, 0.44, 0.45, 0.47, 0.48, 0.57, 0.58, 0.58, 0.59, 0.6, 0.6, 0.62, 0.65, 0.65, 0.66, 0.68, 0.7, 0.72, 0.75, 0.77, 0.85, 0.86, 0.87, 0.87, 0.88]
+naming gap: top 10 / 20 / 30 patients hold [np.float64(0.31), np.float64(0.58), np.float64(0.78)] effective n 43.1
+patients with Dice < 0.2: 26 hold 0.64 of the gap; ED share of true tumour, median 0.081 vs others 0.186
+3 s
