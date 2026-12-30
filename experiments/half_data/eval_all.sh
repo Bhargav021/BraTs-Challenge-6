@@ -11,4 +11,6 @@ sha256sum -c --quiet experiments/half_data/FROZEN.sha256 $O/DEPS.sha256
 [ ! -e $O/half.log ] || { echo "$O/half.log exists: this check runs once" >&2; exit 1; }
 time bash experiments/half_data/score.sh | tee experiments/half_data/score_all.log
 [ -s experiments/half_data/results.json ]
-time nice -n 19 .venv-eval/bin/python $O/offset_check.py half | tee $O/half.log
+if grep -q '"H BETTER' experiments/half_data/results.json; then echo "verdict asks to look for an error first: offset check not run" >&2; exit 1; fi
+time nice -n 19 .venv-eval/bin/python $O/offset_check.py half | tee $O/half.part   # half.log appears only after a full run, so a crash can be resumed
+mv $O/half.part $O/half.log

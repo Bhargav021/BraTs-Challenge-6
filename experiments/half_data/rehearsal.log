@@ -1,0 +1,41 @@
+# Rehearsal of eval_all.sh, 2026-12-30: P0's own maps stand in for HF0..HF4. Not a half-data result; the two PASS lines are on the maps the shifts were chosen on.
+Wed Dec 30 05:17:23 AM PST 2026
+HF0 VALID
+HF1 VALID
+HF2 VALID
+HF3 VALID
+HF4 VALID
+D = P0 - H rare_score +0.0000 [+0.0000, +0.0000]  FLAT   per fold +0.000 +0.000 +0.000 +0.000 +0.000
+P0  n 259  rare 0.2772  checkpoint 0.4897  CC false-alarm cases 43
+  ET  f1_ckpt 0.556  global_dice 0.535  global_nsd 0.322
+  NET f1_ckpt 0.822  global_dice 0.787  global_nsd 0.381
+  CC  f1_ckpt 0.257  global_dice 0.225  global_nsd 0.138
+  ED  f1_ckpt 0.236  global_dice 0.161  global_nsd 0.065
+  TC  f1_ckpt 0.896  global_dice 0.861  global_nsd 0.382
+  WT  f1_ckpt 0.910  global_dice 0.884  global_nsd 0.397
+H  n 259  rare 0.2772  checkpoint 0.4897  CC false-alarm cases 43
+  ET  f1_ckpt 0.556  global_dice 0.535  global_nsd 0.322
+  NET f1_ckpt 0.822  global_dice 0.787  global_nsd 0.381
+  CC  f1_ckpt 0.257  global_dice 0.225  global_nsd 0.138
+  ED  f1_ckpt 0.236  global_dice 0.161  global_nsd 0.065
+  TC  f1_ckpt 0.896  global_dice 0.861  global_nsd 0.382
+  WT  f1_ckpt 0.910  global_dice 0.884  global_nsd 0.397
+secondary {"pooled_ci95_case_noise_only": [0.0, 0.0], "dice_in_patients_with_tissue": {"ET": {"n": 175, "P0": 0.6416673678827873, "H": 0.6416673678827873}, "CC": {"n": 86, "P0": 0.39273991976456524, "H": 0.39273991976456524}, "ED": {"n": 59, "P0": 0.325645080941723, "H": 0.325645080941723}}}
+
+real	16m3.739s
+user	26m6.764s
+sys	4m14.205s
+half-data networks HF0..HF4, 259 patients (new networks, not new patients)
+baseline               ckpt/rare [0.4897 0.2772] Dice {'ET': 0.535, 'NET': 0.787, 'CC': 0.225, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [20 43 29]
+ED +1.5                ckpt/rare [0.4922 0.2826] Dice {'ET': 0.535, 'NET': 0.785, 'CC': 0.227, 'ED': 0.173, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [20 42 30]
+ET -1.5                ckpt/rare [0.4919 0.2814] Dice {'ET': 0.541, 'NET': 0.787, 'CC': 0.226, 'ED': 0.161, 'TC': 0.861, 'WT': 0.884} FA ET CC ED [15 43 29]
+ED rare change +0.0054  97.5% [+0.00039, +0.01200] false-alarm cases 29 -> 30  PASS
+ET rare change +0.0042  97.5% [+0.00031, +0.00896] false-alarm cases 20 -> 15  PASS
+
+real	4m59.769s
+user	4m52.303s
+sys	0m2.313s
+exit 0  total 1268 s
+Wed Dec 30 05:38:31 AM PST 2026
+
+[exited with code 0]

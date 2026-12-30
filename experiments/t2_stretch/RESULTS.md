@@ -19,5 +19,5 @@ Reading:
 - It misses by one patient. The limit was fixed before the run, so it is a fail, and the limit is not moved.
 - The idea behind it is not supported either. It was meant to name faint cysts, but CC Dice did not change in the patients outside the pilot
   (0.181 and 0.181), and three more patients without a cyst get one. Why rare_score rises was not studied.
-- This is the largest rare_score change of the fixes tried on P0's saved maps, on patients used in many earlier tests, so it is likely too kind.
+- This is the largest rare_score change of the fixes that use only P0, on patients used in many earlier tests, so it is likely too kind.
 - The card leaves one use open: the same contrast change as a variation during training. That needs GPU hours and its own card.
